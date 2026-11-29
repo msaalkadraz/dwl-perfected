@@ -36,8 +36,8 @@ A customized, Sway-compatible build of **[dwl 0.9](https://codeberg.org/dwl/dwl)
 ### Option 1: Universal Installer (`install.sh`)
 
 ```sh
-git clone <your-repo-url> dwl
-cd dwl
+git clone https://github.com/msaalkadraz/dwl-perfected.git
+cd dwl-perfected
 ./install.sh
 ```
 
@@ -51,8 +51,8 @@ Useful flags:
 ### Option 2: Arch Linux (`PKGBUILD`)
 
 ```sh
-git clone <your-repo-url> dwl
-cd dwl
+git clone https://github.com/msaalkadraz/dwl-perfected.git
+cd dwl-perfected
 makepkg -si
 ```
 
