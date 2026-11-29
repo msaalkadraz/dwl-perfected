@@ -1,0 +1,2451 @@
+diff -ruN a/config.def.h b/config.def.h
+--- a/config.def.h	2026-09-20 12:59:13.000000000 +0300
++++ b/config.def.h	2026-11-29 02:58:31.474627314 +0300
+@@ -8,6 +8,10 @@
+ static const int bypass_surface_visibility = 0;  /* 1 means idle inhibitors will disable idle tracking even if it's surface isn't visible  */
+ static const unsigned int borderpx         = 1;  /* border pixel of windows */
+ static const unsigned int snap             = 32; /* snap pixel */
++static const unsigned int gappih           = 10; /* horizontal inner gap between windows */
++static const unsigned int gappiv           = 10; /* vertical inner gap between windows */
++static const unsigned int gappoh           = 5;  /* horizontal outer gap between windows and screen edge */
++static const unsigned int gappov           = 5;  /* vertical outer gap between windows and screen edge */
+ static const float rootcolor[]             = COLOR(0x222222ff);
+ static const float bordercolor[]           = COLOR(0x444444ff);
+ static const float focuscolor[]            = COLOR(0x005577ff);
+diff -ruN a/config.mk b/config.mk
+--- a/config.mk	2026-09-20 12:59:13.000000000 +0300
++++ b/config.mk	2026-11-29 02:58:31.474670401 +0300
+@@ -27,8 +27,8 @@
+ XWAYLAND =
+ XLIBS =
+ # Uncomment to build XWayland support
+-#XWAYLAND = -DXWAYLAND
+-#XLIBS = xcb xcb-icccm
++XWAYLAND = -DXWAYLAND
++XLIBS = xcb xcb-icccm
+ 
+ # dwl itself only uses C99 features, but wlroots' headers use anonymous unions (C11).
+ # To avoid warnings about them, we do not use -std=c99 and instead of using the
+diff -ruN a/dwl.c b/dwl.c
+--- a/dwl.c	2026-09-20 12:59:13.000000000 +0300
++++ b/dwl.c	2026-11-29 13:28:10.610125368 +0300
+@@ -1,20 +1,24 @@
+ /*
+  * See LICENSE file for copyright and license details.
+  */
++#include <drm_fourcc.h>
+ #include <getopt.h>
+ #include <libinput.h>
+ #include <limits.h>
+ #include <linux/input-event-codes.h>
+ #include <math.h>
++#include <pango/pangocairo.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/wait.h>
+ #include <time.h>
+ #include <unistd.h>
+ #include <wayland-server-core.h>
+ #include <wlr/backend.h>
+ #include <wlr/backend/libinput.h>
++#include <wlr/interfaces/wlr_buffer.h>
+ #include <wlr/render/allocator.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_renderer.h>
+@@ -76,6 +80,9 @@
+ #endif
+ 
+ #include "xdg-shell-protocol.h"
++#include "dwl-ipc-unstable-v2-protocol.h"
++#undef MAX
++#undef MIN
+ #include "util.h"
+ 
+ /* macros */
+@@ -113,6 +120,8 @@
+ 	const Arg arg;
+ } Button;
+ 
++typedef struct Pertag Pertag;
++typedef struct SplitNode SplitNode;
+ typedef struct Monitor Monitor;
+ typedef struct {
+ 	/* Must keep this field first */
+@@ -121,6 +130,7 @@
+ 	Monitor *mon;
+ 	struct wlr_scene_tree *scene;
+ 	struct wlr_scene_rect *border[4]; /* top, bottom, left, right */
++	struct wlr_scene_buffer *titlebar;
+ 	struct wlr_scene_tree *scene_surface;
+ 	struct wl_list link;
+ 	struct wl_list flink;
+@@ -158,10 +168,20 @@
+ #endif
+ 	unsigned int bw;
+ 	uint32_t tags;
+-	int isfloating, isurgent, isfullscreen;
++	struct wlr_box floatgeom;
++	int isfloating, isurgent, isfullscreen, isfocused, has_floatgeom;
++	char *rendered_title;
++	int rendered_w, rendered_focus, rendered_urgent;
++	struct wl_list link_temp;
+ } Client;
+ 
+ typedef struct {
++	struct wl_list link;
++	struct wl_resource *resource;
++	Monitor *mon;
++} DwlIpcOutput;
++
++typedef struct {
+ 	uint32_t mod;
+ 	xkb_keysym_t keysym;
+ 	void (*func)(const Arg *);
+@@ -169,6 +189,11 @@
+ } Key;
+ 
+ typedef struct {
++	int mode_index;
++	Key key;
++} Modekey;
++
++typedef struct {
+ 	struct wlr_keyboard_group *wlr_group;
+ 	struct wlr_keyboard *virtual_keyboard;
+ 
+@@ -205,6 +230,7 @@
+ 
+ struct Monitor {
+ 	struct wl_list link;
++	struct wl_list dwl_ipc_outputs;
+ 	struct wlr_output *wlr_output;
+ 	struct wlr_scene_output *scene_output;
+ 	struct wlr_scene_rect *fullscreen_bg; /* See createmon() for info */
+@@ -217,6 +243,7 @@
+ 	struct wlr_box w; /* window area, layout-relative */
+ 	struct wl_list layers[4]; /* LayerSurface.link */
+ 	const Layout *lt[2];
++	Pertag *pertag;
+ 	unsigned int seltags;
+ 	unsigned int sellt;
+ 	uint32_t tagset[2];
+@@ -260,17 +287,20 @@
+ } SessionLock;
+ 
+ /* function declarations */
++static void addscratchpad(const Arg *arg);
+ static void applybounds(Client *c, struct wlr_box *bbox);
+ static void applyrules(Client *c);
+ static void arrange(Monitor *m);
+ static void arrangelayer(Monitor *m, struct wl_list *list,
+ 		struct wlr_box *usable_area, int exclusive);
+ static void arrangelayers(Monitor *m);
++static void autostartexec(void);
+ static void axisnotify(struct wl_listener *listener, void *data);
+ static void buttonpress(struct wl_listener *listener, void *data);
+ static void capturerequest(struct wl_listener *listener, void *data);
+ static void chvt(const Arg *arg);
+ static void checkidleinhibitor(struct wlr_surface *exclude);
++static void client_update_titlebar(Client *c);
+ static void cleanup(void);
+ static void cleanupmon(struct wl_listener *listener, void *data);
+ static void cleanuplisteners(void);
+@@ -303,7 +333,20 @@
+ static void destroysessionlock(struct wl_listener *listener, void *data);
+ static void destroykeyboardgroup(struct wl_listener *listener, void *data);
+ static Monitor *dirtomon(enum wlr_direction dir);
++static void dwl_ipc_manager_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id);
++static void dwl_ipc_manager_destroy(struct wl_resource *resource);
++static void dwl_ipc_manager_get_output(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *output);
++static void dwl_ipc_manager_release(struct wl_client *client, struct wl_resource *resource);
++static void dwl_ipc_output_destroy(struct wl_resource *resource);
++static void dwl_ipc_output_printstatus(Monitor *monitor);
++static void dwl_ipc_output_printstatus_to(DwlIpcOutput *ipc_output);
++static void dwl_ipc_output_set_client_tags(struct wl_client *client, struct wl_resource *resource, uint32_t and_tags, uint32_t xor_tags);
++static void dwl_ipc_output_set_layout(struct wl_client *client, struct wl_resource *resource, uint32_t index);
++static void dwl_ipc_output_set_tags(struct wl_client *client, struct wl_resource *resource, uint32_t tagmask, uint32_t toggle_tagset);
++static void dwl_ipc_output_release(struct wl_client *client, struct wl_resource *resource);
+ static void focusclient(Client *c, int lift);
++static void focusdir(const Arg *arg);
++static void focusmode(const Arg *arg);
+ static void focusmon(const Arg *arg);
+ static void focusstack(const Arg *arg);
+ static Client *focustop(Monitor *m);
+@@ -313,6 +356,8 @@
+ static void incnmaster(const Arg *arg);
+ static void inputdevice(struct wl_listener *listener, void *data);
+ static const Key *keybinding(uint32_t mods, xkb_keysym_t sym);
++static const Key *lockedkeybinding(uint32_t mods, xkb_keysym_t sym);
++static const Key *modekeybinding(uint32_t mods, xkb_keysym_t sym);
+ static void keypress(struct wl_listener *listener, void *data);
+ static void keypressmod(struct wl_listener *listener, void *data);
+ static int keyrepeat(void *data);
+@@ -321,6 +366,8 @@
+ static void mapnotify(struct wl_listener *listener, void *data);
+ static void maximizenotify(struct wl_listener *listener, void *data);
+ static void monocle(Monitor *m);
++static void movedir(const Arg *arg);
++static void movestack(const Arg *arg);
+ static void motionabsolute(struct wl_listener *listener, void *data);
+ static void motionnotify(uint32_t time, struct wlr_input_device *device, double sx,
+ 		double sy, double sx_unaccel, double sy_unaccel);
+@@ -335,6 +382,7 @@
+ static void powermgrsetmode(struct wl_listener *listener, void *data);
+ static void quit(const Arg *arg);
+ static void rendermon(struct wl_listener *listener, void *data);
++static void removescratchpad(const Arg *arg);
+ static void requestdecorationmode(struct wl_listener *listener, void *data);
+ static void requeststartdrag(struct wl_listener *listener, void *data);
+ static void requestmonstate(struct wl_listener *listener, void *data);
+@@ -348,15 +396,24 @@
+ static void setmfact(const Arg *arg);
+ static void setmon(Client *c, Monitor *m, uint32_t newtags);
+ static void setpsel(struct wl_listener *listener, void *data);
++static void setscratchpad(const Arg *arg);
+ static void setsel(struct wl_listener *listener, void *data);
+ static void setup(void);
+ static void spawn(const Arg *arg);
++static void split_free_tree(SplitNode *n);
++static void splith(const Arg *arg);
++static void splitv(const Arg *arg);
+ static void startdrag(struct wl_listener *listener, void *data);
++static void swaysplit(Monitor *m);
+ static void tag(const Arg *arg);
+ static void tagmon(const Arg *arg);
+ static void tile(Monitor *m);
++static void togglebar(const Arg *arg);
+ static void togglefloating(const Arg *arg);
+ static void togglefullscreen(const Arg *arg);
++static void togglesplit(const Arg *arg);
++static void moveresizekb(const Arg *arg);
++static void togglescratchpad(const Arg *arg);
+ static void toggletag(const Arg *arg);
+ static void toggleview(const Arg *arg);
+ static void unlocksession(struct wl_listener *listener, void *data);
+@@ -372,9 +429,12 @@
+ static void xytonode(double x, double y, struct wlr_surface **psurface,
+ 		Client **pc, LayerSurface **pl, double *nx, double *ny);
+ static void zoom(const Arg *arg);
++static void entermode(const Arg *arg);
+ 
+ /* variables */
+ static pid_t child_pid = -1;
++static pid_t *autostart_pids;
++static size_t autostart_len;
+ static int locked;
+ static void *exclusive_focus;
+ static Client *focused_client;
+@@ -424,11 +484,15 @@
+ static unsigned int cursor_mode;
+ static Client *grabc;
+ static int grabcx, grabcy; /* client-relative */
++static struct wlr_box grabc_geom;
++static uint32_t grabc_edges;
+ 
+ static struct wlr_output_layout *output_layout;
+ static struct wlr_box sgeom;
+ static struct wl_list mons;
+ static Monitor *selmon;
++static const int NORMAL = -1;
++static int active_mode_index = NORMAL;
+ static int consumed[KEY_MAX + 1];
+ 
+ /* global event handlers */
+@@ -462,6 +526,9 @@
+ static struct wl_listener new_session_lock = {.notify = locksession};
+ static struct wl_listener new_foreign_toplevel_capture_request = {.notify = capturerequest};
+ 
++static struct zdwl_ipc_manager_v2_interface dwl_manager_implementation = {.release = dwl_ipc_manager_release, .get_output = dwl_ipc_manager_get_output};
++static struct zdwl_ipc_output_v2_interface dwl_output_implementation = {.release = dwl_ipc_output_release, .set_tags = dwl_ipc_output_set_tags, .set_layout = dwl_ipc_output_set_layout, .set_client_tags = dwl_ipc_output_set_client_tags};
++
+ #ifdef XWAYLAND
+ static void activatex11(struct wl_listener *listener, void *data);
+ static void associatex11(struct wl_listener *listener, void *data);
+@@ -484,25 +551,51 @@
+ 
+ #include "ime.h"
+ 
++enum { SPLIT_NONE = 0, SPLIT_H, SPLIT_V };
++
++struct SplitNode {
++	int split_dir;
++	int next_split;
++	float ratio;
++	struct wlr_box box;
++	Client *client;
++	SplitNode *left;
++	SplitNode *right;
++	SplitNode *parent;
++};
++
++struct Pertag {
++	unsigned int curtag, prevtag; /* current and previous tag */
++	int nmasters[TAGCOUNT + 1]; /* number of windows in master area */
++	float mfacts[TAGCOUNT + 1]; /* mfacts per tag */
++	unsigned int sellts[TAGCOUNT + 1]; /* selected layouts */
++	const Layout *ltidxs[TAGCOUNT + 1][2]; /* matrix of tags and layouts indexes  */
++	SplitNode *trees[TAGCOUNT + 1]; /* binary split tree per tag */
++};
++
++#include "simple_scratchpad.h"
++
+ /* function implementations */
+ void
+ applybounds(Client *c, struct wlr_box *bbox)
+ {
++	int th = c->isfullscreen ? 0 : (int)titlebar_height;
++
+ 	/* set minimum client size to 1 */
+ 	c->geom.width = MAX(1 + 2 * (int)c->bw, c->geom.width);
+-	c->geom.height = MAX(1 + 2 * (int)c->bw, c->geom.height);
++	c->geom.height = MAX(1 + 2 * (int)c->bw + th, c->geom.height);
+ 
+ 	if (!c->isfullscreen) {
+ 		struct wlr_box min = {0}, max = {0};
+ 		client_get_size_hints(c, &max, &min);
+ 		c->geom.width = MAX(min.width + 2 * (int)c->bw, c->geom.width);
+-		c->geom.height = MAX(min.height + 2 * (int)c->bw, c->geom.height);
++		c->geom.height = MAX(min.height + 2 * (int)c->bw + th, c->geom.height);
+ 		/* Some clients set their max size to INT_MAX, which does not violate the
+ 		 * protocol but it's unnecesary, as they can set their max size to zero. */
+ 		if (max.width > 0 && 2 * (int)c->bw <= INT_MAX - max.width) /* Checks for overflow */
+ 			c->geom.width = MIN(max.width + 2 * (int)c->bw, c->geom.width);
+-		if (max.height > 0 && 2 * (int)c->bw <= INT_MAX - max.height) /* Checks for overflow */
+-			c->geom.height = MIN(max.height + 2 * (int)c->bw, c->geom.height);
++		if (max.height > 0 && 2 * (int)c->bw + th <= INT_MAX - max.height) /* Checks for overflow */
++			c->geom.height = MIN(max.height + 2 * (int)c->bw + th, c->geom.height);
+ 	}
+ 
+ 	if (c->geom.x >= bbox->x + bbox->width)
+@@ -651,6 +744,26 @@
+ }
+ 
+ void
++autostartexec(void)
++{
++	const char *const *p;
++	size_t i = 0;
++
++	for (p = autostart; *p; autostart_len++, p++)
++		while (*++p);
++
++	autostart_pids = calloc(autostart_len, sizeof(pid_t));
++	for (p = autostart; *p; i++, p++) {
++		if ((autostart_pids[i] = fork()) == 0) {
++			setsid();
++			execvp(*p, (char *const *)p);
++			die("dwl: execvp %s:", *p);
++		}
++		while (*++p);
++	}
++}
++
++void
+ axisnotify(struct wl_listener *listener, void *data)
+ {
+ 	/* This event is forwarded by the cursor when a pointer emits an axis event,
+@@ -688,6 +801,7 @@
+ 	struct wlr_pointer_button_event *event = data;
+ 	struct wlr_keyboard *keyboard;
+ 	uint32_t mods;
++	struct wlr_surface *s = NULL;
+ 	Client *c = NULL;
+ 	LayerSurface *l = NULL;
+ 	const Button *b;
+@@ -703,7 +817,7 @@
+ 
+ 		/* Change focus if the button was _pressed_ over a client
+ 		   or a layer surface with on-demand keyboard interactivity */
+-		xytonode(cursor->x, cursor->y, NULL, &c, &l, NULL, NULL);
++		xytonode(cursor->x, cursor->y, &s, &c, &l, NULL, NULL);
+ 		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
+ 			focusclient(c, 1);
+ 		} else if (l && l->layer_surface->current.keyboard_interactive) {
+@@ -720,6 +834,14 @@
+ 				return;
+ 			}
+ 		}
++		if (event->button == BTN_LEFT && CLEANMASK(mods) == 0 && !s && c
++				&& !client_is_unmanaged(c) && !c->isfullscreen
++				&& (c->isfloating || (selmon && !selmon->lt[selmon->sellt]->arrange))
++				&& cursor->y >= c->geom.y
++				&& cursor->y < c->geom.y + (int)c->bw + (int)titlebar_height) {
++			moveresize(&(const Arg){.ui = CurMove});
++			return;
++		}
+ 		break;
+ 	case WL_POINTER_BUTTON_STATE_RELEASED:
+ 		/* If you released any buttons, we exit interactive move/resize mode. */
+@@ -731,6 +853,10 @@
+ 			/* Drop the window off on its new monitor */
+ 			selmon = xytomon(cursor->x, cursor->y);
+ 			setmon(grabc, selmon, 0);
++			if (grabc && grabc->isfloating) {
++				grabc->floatgeom = grabc->geom;
++				grabc->has_floatgeom = 1;
++			}
+ 			grabc = NULL;
+ 			return;
+ 		}
+@@ -789,12 +915,21 @@
+ void
+ cleanup(void)
+ {
++	size_t i;
++
+ 	cleanuplisteners();
+ #ifdef XWAYLAND
+ 	wlr_xwayland_destroy(xwayland);
+ 	xwayland = NULL;
+ #endif
+ 	wl_display_destroy_clients(dpy);
++	for (i = 0; i < autostart_len; i++) {
++		if (autostart_pids[i] > 0) {
++			kill(autostart_pids[i], SIGTERM);
++			waitpid(autostart_pids[i], NULL, 0);
++		}
++	}
++	free(autostart_pids);
+ 	if (child_pid > 0) {
+ 		kill(-child_pid, SIGTERM);
+ 		waitpid(child_pid, NULL, 0);
+@@ -823,6 +958,10 @@
+ 	LayerSurface *l, *tmp;
+ 	size_t i;
+ 
++	DwlIpcOutput *ipc_output, *ipc_output_tmp;
++	wl_list_for_each_safe(ipc_output, ipc_output_tmp, &m->dwl_ipc_outputs, link)
++		wl_resource_destroy(ipc_output->resource);
++
+ 	/* m->layers[i] are intentionally not unlinked */
+ 	for (i = 0; i < LENGTH(m->layers); i++) {
+ 		wl_list_for_each_safe(l, tmp, &m->layers[i], link)
+@@ -839,6 +978,9 @@
+ 	wlr_output_layout_remove(output_layout, m->wlr_output);
+ 	wlr_scene_output_destroy(m->scene_output);
+ 
++	for (i = 0; i <= TAGCOUNT; i++)
++		split_free_tree(m->pertag->trees[i]);
++	free(m->pertag);
+ 	closemon(m);
+ 	wlr_scene_node_destroy(&m->fullscreen_bg->node);
+ 	free(m);
+@@ -1150,6 +1292,8 @@
+ 	m = wlr_output->data = ecalloc(1, sizeof(*m));
+ 	m->wlr_output = wlr_output;
+ 
++	wl_list_init(&m->dwl_ipc_outputs);
++
+ 	for (i = 0; i < LENGTH(m->layers); i++)
+ 		wl_list_init(&m->layers[i]);
+ 
+@@ -1189,6 +1333,18 @@
+ 	wl_list_insert(&mons, &m->link);
+ 	printstatus();
+ 
++	m->pertag = calloc(1, sizeof(Pertag));
++	m->pertag->curtag = m->pertag->prevtag = 1;
++
++	for (i = 0; i <= TAGCOUNT; i++) {
++		m->pertag->nmasters[i] = m->nmaster;
++		m->pertag->mfacts[i] = m->mfact;
++
++		m->pertag->ltidxs[i][0] = m->lt[0];
++		m->pertag->ltidxs[i][1] = m->lt[1];
++		m->pertag->sellts[i] = m->sellt;
++	}
++
+ 	/* The xdg-protocol specifies:
+ 	 *
+ 	 * If the fullscreened surface is not opaque, the compositor must make
+@@ -1427,10 +1583,23 @@
+ destroynotify(struct wl_listener *listener, void *data)
+ {
+ 	/* Called when the xdg_toplevel is destroyed. */
+-	Client *c = wl_container_of(listener, c, destroy);
++	Client *sc, *c = wl_container_of(listener, c, destroy);
++	free(c->rendered_title);
++	c->rendered_title = NULL;
+ 	wl_list_remove(&c->destroy.link);
+ 	wl_list_remove(&c->set_title.link);
+ 	wl_list_remove(&c->fullscreen.link);
++	/* Check if destroyed client was part of any scratchpad slot
++	 * and clean it from the list if so. */
++	for (int i = 0; i < SCRATCHPAD_COUNT; i++) {
++		wl_list_for_each(sc, &scratchpad_clients[i], link_temp) {
++			if (sc == c) {
++				wl_list_remove(&c->link_temp);
++				goto scratchpad_destroy_done;
++			}
++		}
++	}
++scratchpad_destroy_done:;
+ #ifdef XWAYLAND
+ 	if (c->type != XDGShell) {
+ 		wl_list_remove(&c->activate.link);
+@@ -1505,6 +1674,219 @@
+ }
+ 
+ void
++dwl_ipc_manager_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	struct wl_resource *manager_resource = wl_resource_create(client, &zdwl_ipc_manager_v2_interface, version, id);
++	if (!manager_resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(manager_resource, &dwl_manager_implementation, NULL, dwl_ipc_manager_destroy);
++
++	zdwl_ipc_manager_v2_send_tags(manager_resource, TAGCOUNT);
++
++	for (unsigned int i = 0; i < LENGTH(layouts); i++)
++		zdwl_ipc_manager_v2_send_layout(manager_resource, layouts[i].symbol);
++}
++
++void
++dwl_ipc_manager_destroy(struct wl_resource *resource)
++{
++	/* No state to destroy */
++}
++
++void
++dwl_ipc_manager_get_output(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *output)
++{
++	DwlIpcOutput *ipc_output;
++	Monitor *monitor = wlr_output_from_resource(output)->data;
++	struct wl_resource *output_resource = wl_resource_create(client, &zdwl_ipc_output_v2_interface, wl_resource_get_version(resource), id);
++	if (!output_resource)
++		return;
++
++	ipc_output = ecalloc(1, sizeof(*ipc_output));
++	ipc_output->resource = output_resource;
++	ipc_output->mon = monitor;
++	wl_resource_set_implementation(output_resource, &dwl_output_implementation, ipc_output, dwl_ipc_output_destroy);
++	wl_list_insert(&monitor->dwl_ipc_outputs, &ipc_output->link);
++	dwl_ipc_output_printstatus_to(ipc_output);
++}
++
++void
++dwl_ipc_manager_release(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static void
++dwl_ipc_output_destroy(struct wl_resource *resource)
++{
++	DwlIpcOutput *ipc_output = wl_resource_get_user_data(resource);
++	wl_list_remove(&ipc_output->link);
++	free(ipc_output);
++}
++
++void
++dwl_ipc_output_printstatus(Monitor *monitor)
++{
++	DwlIpcOutput *ipc_output;
++	wl_list_for_each(ipc_output, &monitor->dwl_ipc_outputs, link)
++		dwl_ipc_output_printstatus_to(ipc_output);
++}
++
++void
++dwl_ipc_output_printstatus_to(DwlIpcOutput *ipc_output)
++{
++	Monitor *monitor = ipc_output->mon;
++	Client *c, *focused;
++	int tagmask, state, numclients, is_focused_client, tag;
++	const char *title, *appid;
++	focused = focustop(monitor);
++	zdwl_ipc_output_v2_send_active(ipc_output->resource, monitor == selmon);
++
++	for (tag = 0 ; tag < TAGCOUNT; tag++) {
++		numclients = state = is_focused_client = 0;
++		tagmask = 1 << tag;
++		if ((tagmask & monitor->tagset[monitor->seltags]) != 0)
++			state |= ZDWL_IPC_OUTPUT_V2_TAG_STATE_ACTIVE;
++
++		wl_list_for_each(c, &clients, link) {
++			if (c->mon != monitor)
++				continue;
++			if (!(c->tags & tagmask))
++				continue;
++			if (c == focused)
++				is_focused_client = 1;
++			if (c->isurgent)
++				state |= ZDWL_IPC_OUTPUT_V2_TAG_STATE_URGENT;
++
++			numclients++;
++		}
++		zdwl_ipc_output_v2_send_tag(ipc_output->resource, tag, state, numclients, is_focused_client);
++	}
++	title = focused ? client_get_title(focused) : "";
++	appid = focused ? client_get_appid(focused) : "";
++
++	zdwl_ipc_output_v2_send_layout(ipc_output->resource, monitor->lt[monitor->sellt] - layouts);
++	zdwl_ipc_output_v2_send_title(ipc_output->resource, title);
++	zdwl_ipc_output_v2_send_appid(ipc_output->resource, appid);
++	zdwl_ipc_output_v2_send_layout_symbol(ipc_output->resource, monitor->ltsymbol);
++	if (wl_resource_get_version(ipc_output->resource) >= ZDWL_IPC_OUTPUT_V2_FULLSCREEN_SINCE_VERSION) {
++		zdwl_ipc_output_v2_send_fullscreen(ipc_output->resource, focused ? focused->isfullscreen : 0);
++	}
++	if (wl_resource_get_version(ipc_output->resource) >= ZDWL_IPC_OUTPUT_V2_FLOATING_SINCE_VERSION) {
++		zdwl_ipc_output_v2_send_floating(ipc_output->resource, focused ? focused->isfloating : 0);
++	}
++	if (wl_resource_get_version(ipc_output->resource) >= ZDWL_IPC_OUTPUT_V2_FULLSCREEN_SINCE_VERSION) {
++		zdwl_ipc_output_v2_send_focused_geometry(ipc_output->resource,
++										   focused ? focused->geom.x : 0,
++										   focused ? focused->geom.y : 0,
++										   focused ? focused->geom.width : 0,
++										   focused ? focused->geom.height : 0);
++	}
++	zdwl_ipc_output_v2_send_frame(ipc_output->resource);
++}
++
++void
++dwl_ipc_output_set_client_tags(struct wl_client *client, struct wl_resource *resource, uint32_t and_tags, uint32_t xor_tags)
++{
++	DwlIpcOutput *ipc_output;
++	Monitor *monitor;
++	Client *selected_client;
++	unsigned int newtags = 0;
++
++	ipc_output = wl_resource_get_user_data(resource);
++	if (!ipc_output)
++		return;
++
++	monitor = ipc_output->mon;
++	selected_client = focustop(monitor);
++	if (!selected_client)
++		return;
++
++	newtags = (selected_client->tags & and_tags) ^ xor_tags;
++	if (!newtags)
++		return;
++
++	selected_client->tags = newtags;
++	if (selmon == monitor)
++		focusclient(focustop(monitor), 1);
++	arrange(selmon);
++	printstatus();
++}
++
++void
++dwl_ipc_output_set_layout(struct wl_client *client, struct wl_resource *resource, uint32_t index)
++{
++	DwlIpcOutput *ipc_output;
++	Client *c = NULL;
++	Monitor *monitor = NULL;
++
++	ipc_output = wl_resource_get_user_data(resource);
++	if (!ipc_output)
++		return;
++	monitor = ipc_output->mon;
++
++	if (monitor != selmon)
++		c = focustop(selmon);
++
++	if (index >= LENGTH(layouts))
++		return;
++
++	if (c) {
++		monitor = selmon;
++		selmon = ipc_output->mon;
++	}
++	setlayout(&(Arg){.v = &layouts[index]});
++	if (c) {
++		selmon = monitor;
++		focusclient(c, 0);
++	}
++}
++
++void
++dwl_ipc_output_set_tags(struct wl_client *client, struct wl_resource *resource, uint32_t tagmask, uint32_t toggle_tagset)
++{
++	DwlIpcOutput *ipc_output;
++	Client *c = NULL;
++	Monitor *monitor = NULL;
++	unsigned int newtags = tagmask & TAGMASK;
++
++	ipc_output = wl_resource_get_user_data(resource);
++	if (!ipc_output)
++		return;
++	monitor = ipc_output->mon;
++
++	if (monitor != selmon)
++		c = focustop(selmon);
++
++	if (!newtags)
++		return;
++
++	/* view toggles seltags for us so we un-toggle it */
++	if (!toggle_tagset) {
++		monitor->seltags ^= 1;
++		monitor->tagset[monitor->seltags] = 0;
++	}
++
++	if (c) {
++		monitor = selmon;
++		selmon = ipc_output->mon;
++	}
++	view(&(Arg){.ui = newtags});
++	if (c) {
++		selmon = monitor;
++		focusclient(c, 0);
++	}
++}
++
++void
++dwl_ipc_output_release(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++void
+ focusclient(Client *c, int lift)
+ {
+ 	struct wlr_surface *old = seat->keyboard_state.focused_surface;
+@@ -1540,8 +1922,11 @@
+ 
+ 		/* Don't change border color if there is an exclusive focus or we are
+ 		 * handling a drag operation */
+-		if (!exclusive_focus && !seat->drag)
++		if (!exclusive_focus && !seat->drag) {
+ 			client_set_border_color(c, focuscolor);
++			c->isfocused = 1;
++			client_update_titlebar(c);
++		}
+ 	}
+ 
+ 	/* If an overlay is focused, don't focus or activate the client,
+@@ -1558,6 +1943,8 @@
+ 		struct wlr_surface *s = client_surface(focused_client);
+ 		if (c)
+ 			client_set_border_color(focused_client, bordercolor);
++		focused_client->isfocused = 0;
++		client_update_titlebar(focused_client);
+ 		if (s && s->mapped)
+ 			client_activate_surface(s, 0);
+ 		focused_client = NULL;
+@@ -1673,10 +2060,24 @@
+ void
+ handlesig(int signo)
+ {
+-	if (signo == SIGCHLD)
+-		while (waitpid(-1, NULL, WNOHANG) > 0);
+-	else if (signo == SIGINT || signo == SIGTERM)
++	if (signo == SIGCHLD) {
++		pid_t pid, *p, *lim;
++		while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
++			if (pid == child_pid)
++				child_pid = -1;
++			if (!(p = autostart_pids))
++				continue;
++			lim = &p[autostart_len];
++			for (; p < lim; p++) {
++				if (*p == pid) {
++					*p = -1;
++					break;
++				}
++			}
++		}
++	} else if (signo == SIGINT || signo == SIGTERM) {
+ 		quit(NULL);
++	}
+ }
+ 
+ void
+@@ -1684,7 +2085,7 @@
+ {
+ 	if (!arg || !selmon)
+ 		return;
+-	selmon->nmaster = MAX(selmon->nmaster + arg->i, 0);
++	selmon->nmaster = selmon->pertag->nmasters[selmon->pertag->curtag] = MAX(selmon->nmaster + arg->i, 0);
+ 	arrange(selmon);
+ }
+ 
+@@ -1727,6 +2128,10 @@
+ 	 * processing.
+ 	 */
+ 	const Key *k;
++
++	if (active_mode_index >= 0)
++		return modekeybinding(mods, sym);
++
+ 	for (k = keys; k < END(keys); k++) {
+ 		if (CLEANMASK(mods) == CLEANMASK(k->mod) && sym == k->keysym && k->func)
+ 			return k;
+@@ -1734,6 +2139,33 @@
+ 	return NULL;
+ }
+ 
++const Key *
++modekeybinding(uint32_t mods, xkb_keysym_t sym)
++{
++	const Modekey *mk;
++	const Key *k;
++
++	for (mk = modekeys; mk < END(modekeys); mk++) {
++		if (active_mode_index != mk->mode_index)
++			continue;
++		k = &mk->key;
++		if (CLEANMASK(mods) == CLEANMASK(k->mod) && sym == k->keysym && k->func)
++			return k;
++	}
++	return NULL;
++}
++
++const Key *
++lockedkeybinding(uint32_t mods, xkb_keysym_t sym)
++{
++	const Key *k;
++	for (k = lockedkeys; k < END(lockedkeys); k++) {
++		if (CLEANMASK(mods) == CLEANMASK(k->mod) && sym == k->keysym && k->func)
++			return k;
++	}
++	return NULL;
++}
++
+ void
+ keypress(struct wl_listener *listener, void *data)
+ {
+@@ -1756,11 +2188,12 @@
+ 
+ 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+ 
+-	/* On _press_ if there is no active screen locker,
+-	 * attempt to process a compositor keybinding. */
+-	if (!locked && event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
++	/* On _press_ process compositor keybindings (or lockedkeys when locked). */
++	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+ 		for (int i = 0; i < 2; i++) {
+-			const Key *key = keybinding(group->mods, group->keysyms[i]);
++			const Key *key = locked
++				? lockedkeybinding(group->mods, group->keysyms[i])
++				: keybinding(group->mods, group->keysyms[i]);
+ 			if (key) {
+ 				consumed[event->keycode] = 1;
+ 				key->func(&key->arg);
+@@ -1817,7 +2250,9 @@
+ 			1000 / group->wlr_group->keyboard.repeat_info.rate);
+ 
+ 	for (int i = 0; i < 2; i++) {
+-		const Key *key = keybinding(group->mods, group->keysyms[i]);
++		const Key *key = locked
++			? lockedkeybinding(group->mods, group->keysyms[i])
++			: keybinding(group->mods, group->keysyms[i]);
+ 		if (key) {
+ 			key->func(&key->arg);
+ 			break;
+@@ -1901,10 +2336,12 @@
+ 				c->isurgent ? urgentcolor : bordercolor);
+ 		c->border[i]->node.data = c;
+ 	}
++	c->titlebar = wlr_scene_buffer_create(c->scene, NULL);
++	c->titlebar->node.data = c;
+ 
+-	/* Initialize client geometry with room for border */
++	/* Initialize client geometry with room for border and titlebar */
+ 	c->geom.width += 2 * c->bw;
+-	c->geom.height += 2 * c->bw;
++	c->geom.height += 2 * c->bw + titlebar_height;
+ 
+ 	/* Insert this client into client lists. */
+ 	wl_list_insert(&clients, &c->link);
+@@ -1978,6 +2415,494 @@
+ 		wlr_scene_node_raise_to_top(&c->scene->node);
+ }
+ 
++static void
++split_free_tree(SplitNode *n)
++{
++	if (!n)
++		return;
++	split_free_tree(n->left);
++	split_free_tree(n->right);
++	free(n);
++}
++
++static SplitNode *
++split_find_client(SplitNode *n, Client *c)
++{
++	SplitNode *found;
++	if (!n || !c)
++		return NULL;
++	if (n->client == c)
++		return n;
++	if (n->client)
++		return NULL;
++	found = split_find_client(n->left, c);
++	return found ? found : split_find_client(n->right, c);
++}
++
++static SplitNode *
++split_prune_node(SplitNode *n, Monitor *m)
++{
++	SplitNode *keep;
++	if (!n)
++		return NULL;
++	if (n->client) {
++		if (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen)
++			return n;
++		free(n);
++		return NULL;
++	}
++	n->left = split_prune_node(n->left, m);
++	n->right = split_prune_node(n->right, m);
++	if (!n->left && !n->right) {
++		free(n);
++		return NULL;
++	}
++	if (!n->left) {
++		keep = n->right;
++		keep->parent = n->parent;
++		free(n);
++		return keep;
++	}
++	if (!n->right) {
++		keep = n->left;
++		keep->parent = n->parent;
++		free(n);
++		return keep;
++	}
++	n->left->parent = n;
++	n->right->parent = n;
++	return n;
++}
++
++static void
++split_prune(SplitNode **root, Monitor *m)
++{
++	*root = split_prune_node(*root, m);
++	if (*root)
++		(*root)->parent = NULL;
++}
++
++static void
++split_detach(SplitNode **root, SplitNode *leaf)
++{
++	SplitNode *p = leaf->parent;
++	SplitNode *sib, *gp;
++	if (!p) {
++		*root = NULL;
++		return;
++	}
++	sib = (p->left == leaf) ? p->right : p->left;
++	gp = p->parent;
++	sib->parent = gp;
++	if (!gp)
++		*root = sib;
++	else if (gp->left == p)
++		gp->left = sib;
++	else
++		gp->right = sib;
++	free(p);
++	leaf->parent = NULL;
++}
++
++static SplitNode *
++split_first_leaf(SplitNode *n)
++{
++	while (n && !n->client)
++		n = n->left;
++	return n;
++}
++
++static void
++split_wrap_node(SplitNode **root, SplitNode *target, SplitNode *new_node, int dir, int new_on_right)
++{
++	SplitNode *p = ecalloc(1, sizeof(*p));
++	SplitNode *gp = target->parent;
++	p->split_dir = dir;
++	p->ratio = 0.5f;
++	p->parent = gp;
++	if (new_on_right) {
++		p->left = target;
++		p->right = new_node;
++	} else {
++		p->left = new_node;
++		p->right = target;
++	}
++	target->parent = p;
++	new_node->parent = p;
++	if (!gp)
++		*root = p;
++	else if (gp->left == target)
++		gp->left = p;
++	else
++		gp->right = p;
++}
++
++static void
++split_insert(SplitNode **root, Client *c)
++{
++	SplitNode *leaf = ecalloc(1, sizeof(*leaf));
++	SplitNode *target = NULL;
++	Client *fc;
++	int dir;
++
++	leaf->client = c;
++	if (!*root) {
++		*root = leaf;
++		return;
++	}
++	wl_list_for_each(fc, &fstack, flink) {
++		if (fc == c)
++			continue;
++		if ((target = split_find_client(*root, fc)))
++			break;
++	}
++	if (!target)
++		target = split_first_leaf(*root);
++
++	if (target->next_split != SPLIT_NONE) {
++		dir = target->next_split;
++		target->next_split = SPLIT_NONE;
++	} else if (target->parent) {
++		dir = target->parent->split_dir;
++	} else {
++		dir = SPLIT_H;
++	}
++
++	split_wrap_node(root, target, leaf, dir, 1);
++}
++
++static void
++split_arrange_node(SplitNode *n, struct wlr_box box)
++{
++	n->box = box;
++	if (n->client) {
++		resize(n->client, box, 0);
++		return;
++	}
++	if (n->split_dir == SPLIT_H) {
++		int g = (box.width > (int)gappih + 2) ? (int)gappih : 0;
++		int avail = box.width - g;
++		int lw = (int)roundf(avail * n->ratio);
++		if (avail >= 2) {
++			if (lw < 1) lw = 1;
++			if (lw > avail - 1) lw = avail - 1;
++		}
++		split_arrange_node(n->left, (struct wlr_box){box.x, box.y, lw, box.height});
++		split_arrange_node(n->right, (struct wlr_box){box.x + lw + g, box.y, avail - lw, box.height});
++	} else {
++		int g = (box.height > (int)gappiv + 2) ? (int)gappiv : 0;
++		int avail = box.height - g;
++		int lh = (int)roundf(avail * n->ratio);
++		if (avail >= 2) {
++			if (lh < 1) lh = 1;
++			if (lh > avail - 1) lh = avail - 1;
++		}
++		split_arrange_node(n->left, (struct wlr_box){box.x, box.y, box.width, lh});
++		split_arrange_node(n->right, (struct wlr_box){box.x, box.y + lh + g, box.width, avail - lh});
++	}
++}
++
++void
++swaysplit(Monitor *m)
++{
++	SplitNode **root = &m->pertag->trees[m->pertag->curtag];
++	Client *c;
++	struct wlr_box area = m->w;
++	int oh = (int)gappoh, ov = (int)gappov;
++
++	if (area.width > 2 * oh && area.height > 2 * ov) {
++		area.x += oh;
++		area.y += ov;
++		area.width -= 2 * oh;
++		area.height -= 2 * ov;
++	}
++
++	split_prune(root, m);
++	wl_list_for_each(c, &clients, link) {
++		if (VISIBLEON(c, m) && !c->isfloating && !c->isfullscreen) {
++			if (!split_find_client(*root, c))
++				split_insert(root, c);
++		}
++	}
++	if (*root)
++		split_arrange_node(*root, area);
++}
++
++static void
++set_split_dir(int dir)
++{
++	Client *sel;
++	SplitNode *leaf;
++
++	if (!selmon)
++		return;
++	if (selmon->lt[selmon->sellt]->arrange != swaysplit)
++		setlayout(&(const Arg){.v = &layouts[0]});
++	sel = focustop(selmon);
++	if (!sel || sel->isfloating || sel->isfullscreen)
++		return;
++	leaf = split_find_client(selmon->pertag->trees[selmon->pertag->curtag], sel);
++	if (leaf)
++		leaf->next_split = dir;
++}
++
++void
++splith(const Arg *arg)
++{
++	set_split_dir(SPLIT_H);
++}
++
++void
++splitv(const Arg *arg)
++{
++	set_split_dir(SPLIT_V);
++}
++
++void
++togglesplit(const Arg *arg)
++{
++	Client *sel;
++	SplitNode *leaf;
++
++	if (!selmon)
++		return;
++	if (selmon->lt[selmon->sellt]->arrange != swaysplit) {
++		setlayout(&(const Arg){.v = &layouts[0]});
++		return;
++	}
++	sel = focustop(selmon);
++	if (!sel)
++		return;
++	leaf = split_find_client(selmon->pertag->trees[selmon->pertag->curtag], sel);
++	if (!leaf)
++		return;
++	if (leaf->parent) {
++		leaf->parent->split_dir = (leaf->parent->split_dir == SPLIT_H) ? SPLIT_V : SPLIT_H;
++		arrange(selmon);
++	} else {
++		leaf->next_split = (leaf->next_split == SPLIT_V) ? SPLIT_H : SPLIT_V;
++	}
++}
++
++static Client *
++client_in_dir(Monitor *m, Client *sel, enum wlr_direction dir)
++{
++	Client *c, *best = NULL;
++	int best_dist = INT_MAX, best_overlap = -1;
++	int sx = sel->geom.x + sel->geom.width / 2;
++	int sy = sel->geom.y + sel->geom.height / 2;
++
++	wl_list_for_each(c, &fstack, flink) {
++		int cx, cy, dist, overlap = 0;
++		if (c == sel || !VISIBLEON(c, m) || c->isfullscreen)
++			continue;
++		cx = c->geom.x + c->geom.width / 2;
++		cy = c->geom.y + c->geom.height / 2;
++
++		switch (dir) {
++		case WLR_DIRECTION_LEFT:
++			if (cx >= sx) continue;
++			dist = sx - cx;
++			overlap = MIN(sel->geom.y + sel->geom.height, c->geom.y + c->geom.height) - MAX(sel->geom.y, c->geom.y);
++			break;
++		case WLR_DIRECTION_RIGHT:
++			if (cx <= sx) continue;
++			dist = cx - sx;
++			overlap = MIN(sel->geom.y + sel->geom.height, c->geom.y + c->geom.height) - MAX(sel->geom.y, c->geom.y);
++			break;
++		case WLR_DIRECTION_UP:
++			if (cy >= sy) continue;
++			dist = sy - cy;
++			overlap = MIN(sel->geom.x + sel->geom.width, c->geom.x + c->geom.width) - MAX(sel->geom.x, c->geom.x);
++			break;
++		case WLR_DIRECTION_DOWN:
++			if (cy <= sy) continue;
++			dist = cy - sy;
++			overlap = MIN(sel->geom.x + sel->geom.width, c->geom.x + c->geom.width) - MAX(sel->geom.x, c->geom.x);
++			break;
++		default:
++			continue;
++		}
++		if (overlap > 0) {
++			if (best_overlap <= 0 || dist < best_dist) {
++				best = c;
++				best_dist = dist;
++				best_overlap = 1;
++			}
++		} else if (best_overlap <= 0) {
++			int perp = (dir == WLR_DIRECTION_LEFT || dir == WLR_DIRECTION_RIGHT) ? abs(cy - sy) : abs(cx - sx);
++			int score = dist + perp;
++			if (score < best_dist) {
++				best = c;
++				best_dist = score;
++				best_overlap = 0;
++			}
++		}
++	}
++	return best;
++}
++
++void
++focusdir(const Arg *arg)
++{
++	Client *c, *sel = focustop(selmon);
++	enum wlr_direction dir = arg->i;
++
++	if (!sel || (sel->isfullscreen && !client_has_children(sel)))
++		return;
++	c = client_in_dir(selmon, sel, dir);
++	if (c) {
++		focusclient(c, 1);
++		return;
++	}
++	if (selmon->lt[selmon->sellt]->arrange == monocle) {
++		int step = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
++		focusstack(&(const Arg){.i = step});
++	}
++}
++
++void
++focusmode(const Arg *arg)
++{
++	Client *c, *sel = focustop(selmon);
++
++	if (!sel || !selmon || !selmon->lt[selmon->sellt]->arrange)
++		return;
++	wl_list_for_each(c, &fstack, flink) {
++		if (c != sel && VISIBLEON(c, selmon) && c->isfloating != sel->isfloating) {
++			focusclient(c, 1);
++			return;
++		}
++	}
++}
++
++void
++movedir(const Arg *arg)
++{
++	Client *sel = focustop(selmon);
++	enum wlr_direction dir = arg->i;
++	SplitNode **root, *leaf, *cur, *p, *other;
++	int axis, want_right;
++
++	if (!sel || sel->isfullscreen)
++		return;
++	if (sel->isfloating || !selmon->lt[selmon->sellt]->arrange) {
++		int dx = (dir == WLR_DIRECTION_RIGHT ? 20 : dir == WLR_DIRECTION_LEFT ? -20 : 0);
++		int dy = (dir == WLR_DIRECTION_DOWN ? 20 : dir == WLR_DIRECTION_UP ? -20 : 0);
++		resize(sel, (struct wlr_box){
++			.x = sel->geom.x + dx,
++			.y = sel->geom.y + dy,
++			.width = sel->geom.width,
++			.height = sel->geom.height,
++		}, 1);
++		if (sel->isfloating) {
++			sel->floatgeom = sel->geom;
++			sel->has_floatgeom = 1;
++		}
++		return;
++	}
++	if (selmon->lt[selmon->sellt]->arrange != swaysplit) {
++		int step = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
++		movestack(&(const Arg){.i = step});
++		return;
++	}
++
++	root = &selmon->pertag->trees[selmon->pertag->curtag];
++	leaf = split_find_client(*root, sel);
++	if (!leaf || *root == leaf)
++		return;
++
++	axis = (dir == WLR_DIRECTION_LEFT || dir == WLR_DIRECTION_RIGHT) ? SPLIT_H : SPLIT_V;
++	want_right = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN);
++
++	cur = leaf;
++	p = cur->parent;
++	while (p) {
++		if (p->split_dir == axis && ((want_right && cur == p->left) || (!want_right && cur == p->right)))
++			break;
++		cur = p;
++		p = cur->parent;
++	}
++
++	if (!p) {
++		split_detach(root, leaf);
++		split_wrap_node(root, *root, leaf, axis, want_right);
++		arrange(selmon);
++		return;
++	}
++
++	other = want_right ? p->right : p->left;
++	if (cur == leaf && other->client) {
++		Client *tmp_c = leaf->client;
++		int tmp_ns = leaf->next_split;
++		leaf->client = other->client;
++		leaf->next_split = other->next_split;
++		other->client = tmp_c;
++		other->next_split = tmp_ns;
++	} else if (cur == leaf) {
++		int inner_dir = other->split_dir;
++		split_detach(root, leaf);
++		split_wrap_node(root, other, leaf, inner_dir, !want_right);
++	} else if (leaf->parent->split_dir != axis) {
++		int on_left = (p->left == cur);
++		split_detach(root, leaf);
++		split_wrap_node(root, on_left ? p->left : p->right, leaf, axis, want_right);
++	} else if (other->client) {
++		Client *tmp_c = leaf->client;
++		int tmp_ns = leaf->next_split;
++		leaf->client = other->client;
++		leaf->next_split = other->next_split;
++		other->client = tmp_c;
++		other->next_split = tmp_ns;
++	} else {
++		split_detach(root, leaf);
++		split_wrap_node(root, other, leaf, axis, want_right);
++	}
++	arrange(selmon);
++}
++
++void
++movestack(const Arg *arg)
++{
++	Client *c, *sel = focustop(selmon);
++
++	if (!sel) {
++		return;
++	}
++
++	if (wl_list_length(&clients) <= 1) {
++		return;
++	}
++
++	if (arg->i > 0) {
++		wl_list_for_each(c, &sel->link, link) {
++			if (&c->link == &clients) {
++				c = wl_container_of(&clients, c, link);
++				break; /* wrap past the sentinel node */
++			}
++			if (VISIBLEON(c, selmon) || &c->link == &clients) {
++				break; /* found it */
++			}
++		}
++	} else {
++		wl_list_for_each_reverse(c, &sel->link, link) {
++			if (&c->link == &clients) {
++				c = wl_container_of(&clients, c, link);
++				break; /* wrap past the sentinel node */
++			}
++			if (VISIBLEON(c, selmon) || &c->link == &clients) {
++				break; /* found it */
++			}
++		}
++		/* backup one client */
++		c = wl_container_of(c->link.prev, c, link);
++	}
++
++	wl_list_remove(&sel->link);
++	wl_list_insert(&c->link, &sel->link);
++	arrange(selmon);
++}
++
+ void
+ motionabsolute(struct wl_listener *listener, void *data)
+ {
+@@ -2034,7 +2959,7 @@
+ 			toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
+ 			if (c && active_constraint->surface == seat->pointer_state.focused_surface) {
+ 				sx = cursor->x - c->geom.x - c->bw;
+-				sy = cursor->y - c->geom.y - c->bw;
++				sy = cursor->y - c->geom.y - c->bw - (c->isfullscreen ? 0 : titlebar_height);
+ 				if (wlr_region_confine(&active_constraint->region, sx, sy,
+ 						sx + dx, sy + dy, &sx_confined, &sy_confined)) {
+ 					dx = sx_confined - sx;
+@@ -2074,8 +2999,35 @@
+ 			.width = grabc->geom.width, .height = grabc->geom.height}, 1);
+ 		return;
+ 	} else if (cursor_mode == CurResize) {
+-		resize(grabc, (struct wlr_box){.x = grabc->geom.x, .y = grabc->geom.y,
+-			.width = (int)round(cursor->x) - grabc->geom.x, .height = (int)round(cursor->y) - grabc->geom.y}, 1);
++		int rdx = (int)round(cursor->x) - grabcx;
++		int rdy = (int)round(cursor->y) - grabcy;
++		struct wlr_box min = {0}, max = {0}, geo = grabc_geom;
++		int th = grabc->isfullscreen ? 0 : (int)titlebar_height;
++		int min_w, min_h;
++
++		client_get_size_hints(grabc, &max, &min);
++		min_w = MAX(64, min.width + 2 * (int)grabc->bw);
++		min_h = MAX(64 + th, min.height + 2 * (int)grabc->bw + th);
++
++		if (grabc_edges & WLR_EDGE_LEFT) {
++			int rw = MAX(min_w, grabc_geom.width - rdx);
++			if (max.width > 0 && 2 * (int)grabc->bw <= INT_MAX - max.width)
++				rw = MIN(rw, max.width + 2 * (int)grabc->bw);
++			geo.x = grabc_geom.x + grabc_geom.width - rw;
++			geo.width = rw;
++		} else {
++			geo.width = MAX(min_w, grabc_geom.width + rdx);
++		}
++		if (grabc_edges & WLR_EDGE_TOP) {
++			int rh = MAX(min_h, grabc_geom.height - rdy);
++			if (max.height > 0 && 2 * (int)grabc->bw + th <= INT_MAX - max.height)
++				rh = MIN(rh, max.height + 2 * (int)grabc->bw + th);
++			geo.y = grabc_geom.y + grabc_geom.height - rh;
++			geo.height = rh;
++		} else {
++			geo.height = MAX(min_h, grabc_geom.height + rdy);
++		}
++		resize(grabc, geo, 1);
+ 		return;
+ 	}
+ 
+@@ -2121,12 +3073,19 @@
+ 		wlr_cursor_set_xcursor(cursor, cursor_mgr, "all-scroll");
+ 		break;
+ 	case CurResize:
+-		/* Doesn't work for X11 output - the next absolute motion event
+-		 * returns the cursor to where it started */
+-		wlr_cursor_warp_closest(cursor, NULL,
+-				grabc->geom.x + grabc->geom.width,
+-				grabc->geom.y + grabc->geom.height);
+-		wlr_cursor_set_xcursor(cursor, cursor_mgr, "se-resize");
++		grabcx = (int)round(cursor->x);
++		grabcy = (int)round(cursor->y);
++		grabc_geom = grabc->geom;
++		grabc_edges = 0;
++		grabc_edges |= (cursor->x < grabc->geom.x + grabc->geom.width / 2.0)
++				? WLR_EDGE_LEFT : WLR_EDGE_RIGHT;
++		grabc_edges |= (cursor->y < grabc->geom.y + grabc->geom.height / 2.0)
++				? WLR_EDGE_TOP : WLR_EDGE_BOTTOM;
++		wlr_cursor_set_xcursor(cursor, cursor_mgr,
++				(grabc_edges == (WLR_EDGE_TOP | WLR_EDGE_LEFT)) ? "nw-resize"
++				: (grabc_edges == (WLR_EDGE_TOP | WLR_EDGE_RIGHT)) ? "ne-resize"
++				: (grabc_edges == (WLR_EDGE_BOTTOM | WLR_EDGE_LEFT)) ? "sw-resize"
++				: "se-resize");
+ 		break;
+ 	}
+ }
+@@ -2226,7 +3185,8 @@
+ {
+ 	struct timespec now;
+ 
+-	if (surface != seat->pointer_state.focused_surface && sloppyfocus && time) {
++	if ((surface != seat->pointer_state.focused_surface ||
++			(!surface && c && c != focused_client)) && sloppyfocus && time) {
+ 		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
+ 			focusclient(c, 0);
+ 		} else if (l && l->layer_surface->current.keyboard_interactive) {
+@@ -2257,38 +3217,9 @@
+ printstatus(void)
+ {
+ 	Monitor *m = NULL;
+-	Client *c;
+-	uint32_t occ, urg, sel;
+-
+-	wl_list_for_each(m, &mons, link) {
+-		occ = urg = 0;
+-		wl_list_for_each(c, &clients, link) {
+-			if (c->mon != m)
+-				continue;
+-			occ |= c->tags;
+-			if (c->isurgent)
+-				urg |= c->tags;
+-		}
+-		if ((c = focustop(m))) {
+-			printf("%s title %s\n", m->wlr_output->name, client_get_title(c));
+-			printf("%s appid %s\n", m->wlr_output->name, client_get_appid(c));
+-			printf("%s fullscreen %d\n", m->wlr_output->name, c->isfullscreen);
+-			printf("%s floating %d\n", m->wlr_output->name, c->isfloating);
+-			sel = c->tags;
+-		} else {
+-			printf("%s title \n", m->wlr_output->name);
+-			printf("%s appid \n", m->wlr_output->name);
+-			printf("%s fullscreen \n", m->wlr_output->name);
+-			printf("%s floating \n", m->wlr_output->name);
+-			sel = 0;
+-		}
+ 
+-		printf("%s selmon %u\n", m->wlr_output->name, m == selmon);
+-		printf("%s tags %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32"\n",
+-			m->wlr_output->name, occ, m->tagset[m->seltags], sel, urg);
+-		printf("%s layout %s\n", m->wlr_output->name, m->ltsymbol);
+-	}
+-	fflush(stdout);
++	wl_list_for_each(m, &mons, link)
++		dwl_ipc_output_printstatus(m);
+ }
+ 
+ void
+@@ -2361,11 +3292,130 @@
+ 	updatemons(NULL, NULL);
+ }
+ 
++typedef struct {
++	struct wlr_buffer base;
++	cairo_surface_t *surface;
++	void *data;
++	size_t stride;
++} CairoBuffer;
++
++static void
++cairo_buffer_destroy(struct wlr_buffer *wlr_buf)
++{
++	CairoBuffer *buf = wl_container_of(wlr_buf, buf, base);
++	cairo_surface_destroy(buf->surface);
++	wlr_buffer_finish(&buf->base);
++	free(buf);
++}
++
++static bool
++cairo_buffer_begin_data_ptr_access(struct wlr_buffer *wlr_buf, uint32_t flags,
++		void **data, uint32_t *format, size_t *stride)
++{
++	CairoBuffer *buf = wl_container_of(wlr_buf, buf, base);
++	if (flags & WLR_BUFFER_DATA_PTR_ACCESS_WRITE)
++		return false;
++	*data = buf->data;
++	*format = DRM_FORMAT_ARGB8888;
++	*stride = buf->stride;
++	return true;
++}
++
++static void
++cairo_buffer_end_data_ptr_access(struct wlr_buffer *wlr_buf)
++{
++}
++
++static const struct wlr_buffer_impl cairo_buffer_impl = {
++	.destroy = cairo_buffer_destroy,
++	.begin_data_ptr_access = cairo_buffer_begin_data_ptr_access,
++	.end_data_ptr_access = cairo_buffer_end_data_ptr_access,
++};
++
++void
++client_update_titlebar(Client *c)
++{
++	const char *title;
++	int w, h, tw, th_px, text_y;
++	cairo_surface_t *surf;
++	cairo_t *cr;
++	PangoLayout *pango_layout;
++	PangoFontDescription *desc;
++	const float *bg, *fg;
++	CairoBuffer *buf;
++
++	if (!c || !c->titlebar || !c->mon || !client_surface(c)->mapped)
++		return;
++
++	w = c->geom.width - 2 * (int)c->bw;
++	h = c->isfullscreen ? 0 : (int)titlebar_height;
++	if (w <= 0 || h <= 0) {
++		wlr_scene_buffer_set_buffer(c->titlebar, NULL);
++		c->rendered_w = 0;
++		return;
++	}
++
++	title = client_get_title(c);
++	if (!title || !*title)
++		title = client_get_appid(c);
++	if (!title)
++		title = "";
++
++	if (c->rendered_title && strcmp(c->rendered_title, title) == 0 &&
++			c->rendered_w == w &&
++			c->rendered_focus == c->isfocused &&
++			c->rendered_urgent == c->isurgent)
++		return;
++
++	surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++	cr = cairo_create(surf);
++	pango_layout = pango_cairo_create_layout(cr);
++	desc = pango_font_description_from_string(titlebar_font);
++	bg = c->isurgent ? titlebar_bg_urgent : titlebar_bg;
++	fg = c->isurgent ? titlebar_fg_urgent
++		: (c->isfocused ? titlebar_fg_focus : titlebar_fg_unfocus);
++
++	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], bg[3]);
++	cairo_paint(cr);
++
++	pango_layout_set_font_description(pango_layout, desc);
++	pango_layout_set_text(pango_layout, title, -1);
++	pango_layout_set_ellipsize(pango_layout, PANGO_ELLIPSIZE_END);
++	pango_layout_set_width(pango_layout, MAX(1, w - 16) * PANGO_SCALE);
++	pango_layout_get_pixel_size(pango_layout, &tw, &th_px);
++	text_y = MAX(0, (h - th_px) / 2);
++
++	cairo_set_source_rgba(cr, fg[0], fg[1], fg[2], fg[3]);
++	cairo_move_to(cr, 8, text_y);
++	pango_cairo_show_layout(cr, pango_layout);
++
++	g_object_unref(pango_layout);
++	pango_font_description_free(desc);
++	cairo_destroy(cr);
++	cairo_surface_flush(surf);
++
++	buf = ecalloc(1, sizeof(*buf));
++	buf->surface = surf;
++	buf->data = cairo_image_surface_get_data(surf);
++	buf->stride = (size_t)cairo_image_surface_get_stride(surf);
++	wlr_buffer_init(&buf->base, &cairo_buffer_impl, w, h);
++	wlr_scene_buffer_set_buffer(c->titlebar, &buf->base);
++	wlr_buffer_drop(&buf->base);
++
++	free(c->rendered_title);
++	c->rendered_title = strdup(title);
++	c->rendered_w = w;
++	c->rendered_focus = c->isfocused;
++	c->rendered_urgent = c->isurgent;
++}
++
+ void
+ resize(Client *c, struct wlr_box geo, int interact)
+ {
+ 	struct wlr_box *bbox;
+ 	struct wlr_box clip;
++	unsigned int th;
++	int cw, ch;
+ 
+ 	if (!c->mon || !client_surface(c)->mapped)
+ 		return;
+@@ -2376,9 +3426,17 @@
+ 	c->geom = geo;
+ 	applybounds(c, bbox);
+ 
+-	/* Update scene-graph, including borders */
++	th = c->isfullscreen ? 0 : titlebar_height;
++	cw = MAX(1, (int)c->geom.width - 2 * (int)c->bw);
++	ch = MAX(1, (int)c->geom.height - 2 * (int)c->bw - (int)th);
++
++	/* Update scene-graph, including borders and titlebar */
+ 	wlr_scene_node_set_position(&c->scene->node, c->geom.x, c->geom.y);
+-	wlr_scene_node_set_position(&c->scene_surface->node, c->bw, c->bw);
++	wlr_scene_node_set_position(&c->scene_surface->node, c->bw, c->bw + th);
++	if (c->titlebar) {
++		wlr_scene_node_set_position(&c->titlebar->node, c->bw, c->bw);
++		wlr_scene_node_set_enabled(&c->titlebar->node, th > 0 && cw > 0);
++	}
+ 	wlr_scene_rect_set_size(c->border[0], c->geom.width, c->bw);
+ 	wlr_scene_rect_set_size(c->border[1], c->geom.width, c->bw);
+ 	wlr_scene_rect_set_size(c->border[2], c->bw, c->geom.height - 2 * c->bw);
+@@ -2387,7 +3445,8 @@
+ 	wlr_scene_node_set_position(&c->border[2]->node, 0, c->bw);
+ 	wlr_scene_node_set_position(&c->border[3]->node, c->geom.width - c->bw, c->bw);
+ 
+-	client_set_size(c, c->geom.width - 2 * c->bw, c->geom.height - 2 * c->bw);
++	client_update_titlebar(c);
++	client_set_size(c, cw, ch);
+ 	client_get_clip(c, &clip);
+ 	wlr_scene_subsurface_tree_set_clip(&c->scene_surface->node, &clip);
+ }
+@@ -2406,7 +3465,8 @@
+ 	if (!wlr_backend_start(backend))
+ 		die("startup: backend_start");
+ 
+-	/* Now that the socket exists and the backend is started, run the startup command */
++	/* Now that the socket exists and the backend is started, run autostart & startup command */
++	autostartexec();
+ 	if (startup_cmd) {
+ 		int piperw[2];
+ 		if (pipe(piperw) < 0)
+@@ -2490,15 +3550,63 @@
+ void
+ setfloating(Client *c, int floating)
+ {
+-	Client *p = client_get_parent(c);
++	Client *sc, *p = client_get_parent(c);
++	int was_floating = c->isfloating;
+ 	c->isfloating = floating;
+ 	/* If in floating layout do not change the client's layer */
+ 	if (!c->mon || !client_surface(c)->mapped || !c->mon->lt[c->mon->sellt]->arrange)
+ 		return;
++	/* Check if unfloated client was part of any scratchpad slot
++	 * and remove it from that slot if so */
++	if (!floating) {
++		for (int i = 0; i < SCRATCHPAD_COUNT; i++) {
++			wl_list_for_each(sc, &scratchpad_clients[i], link_temp) {
++				if (sc == c) {
++					wl_list_remove(&c->link_temp);
++					goto scratchpad_float_done;
++				}
++			}
++		}
++scratchpad_float_done:;
++	}
++	if (was_floating && !floating) {
++		c->floatgeom = c->geom;
++		c->has_floatgeom = 1;
++	}
++	client_set_tiled(c, floating ? WLR_EDGE_NONE
++			: (WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT));
+ 	wlr_scene_node_reparent(&c->scene->node, layers[c->isfullscreen ||
+ 			(p && p->isfullscreen) ? LyrFS
+ 			: c->isfloating ? LyrFloat : LyrTile]);
+ 	arrange(c->mon);
++	if (!was_floating && floating && !c->isfullscreen && c != grabc) {
++		struct wlr_box geo;
++		if (c->has_floatgeom) {
++			geo = c->floatgeom;
++			if (geo.x + geo.width <= c->mon->w.x ||
++					geo.x >= c->mon->w.x + c->mon->w.width ||
++					geo.y + geo.height <= c->mon->w.y ||
++					geo.y >= c->mon->w.y + c->mon->w.height) {
++				geo.x = c->mon->w.x + MAX(0, (c->mon->w.width - geo.width) / 2);
++				geo.y = c->mon->w.y + MAX(0, (c->mon->w.height - geo.height) / 2);
++			}
++		} else {
++			int w = (int)roundf(c->mon->w.width * 0.6f);
++			int h = (int)roundf(c->mon->w.height * 0.65f);
++			w = MAX(MIN(w, c->mon->w.width), MIN(200, c->mon->w.width));
++			h = MAX(MIN(h, c->mon->w.height), MIN(150, c->mon->w.height));
++			geo = (struct wlr_box){
++				.x = c->mon->w.x + (c->mon->w.width - w) / 2,
++				.y = c->mon->w.y + (c->mon->w.height - h) / 2,
++				.width = w,
++				.height = h,
++			};
++		}
++		resize(c, geo, 1);
++		c->floatgeom = c->geom;
++		c->has_floatgeom = 1;
++		wlr_scene_node_raise_to_top(&c->scene->node);
++	}
+ 	printstatus();
+ }
+ 
+@@ -2528,13 +3636,22 @@
+ void
+ setlayout(const Arg *arg)
+ {
++	Client *c;
+ 	if (!selmon)
+ 		return;
+ 	if (!arg || !arg->v || arg->v != selmon->lt[selmon->sellt])
+-		selmon->sellt ^= 1;
++		selmon->sellt = selmon->pertag->sellts[selmon->pertag->curtag] ^= 1;
+ 	if (arg && arg->v)
+-		selmon->lt[selmon->sellt] = (Layout *)arg->v;
++		selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] = (Layout *)arg->v;
+ 	strncpy(selmon->ltsymbol, selmon->lt[selmon->sellt]->symbol, LENGTH(selmon->ltsymbol));
++	wl_list_for_each(c, &clients, link) {
++		if (c->mon == selmon && VISIBLEON(c, selmon) && !c->isfullscreen) {
++			int tiled = !c->isfloating && selmon->lt[selmon->sellt]->arrange != NULL;
++			client_set_tiled(c, tiled
++					? (WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT)
++					: WLR_EDGE_NONE);
++		}
++	}
+ 	arrange(selmon);
+ 	printstatus();
+ }
+@@ -2550,7 +3667,7 @@
+ 	f = arg->f < 1.0f ? arg->f + selmon->mfact : arg->f - 1.0f;
+ 	if (f < 0.1 || f > 0.9)
+ 		return;
+-	selmon->mfact = f;
++	selmon->mfact = selmon->pertag->mfacts[selmon->pertag->curtag] = f;
+ 	arrange(selmon);
+ }
+ 
+@@ -2568,9 +3685,27 @@
+ 	if (oldmon)
+ 		arrange(oldmon);
+ 	if (m) {
++		int orig_x = c->geom.x, orig_y = c->geom.y;
+ 		/* Make sure window actually overlaps with the monitor */
+-		resize(c, c->geom, 0);
+ 		c->tags = newtags ? newtags : m->tagset[m->seltags]; /* assign tags of target monitor */
++		resize(c, c->geom, 0);
++		if (!oldmon && (c->isfloating || !m->lt[m->sellt]->arrange) && !c->isfullscreen
++				&& orig_x == 0 && orig_y == 0) {
++			struct wlr_box geo = c->geom;
++			if (geo.width <= 2 * (int)c->bw + 10)
++				geo.width = MAX(MIN((int)roundf(m->w.width * 0.55f), m->w.width), MIN(200, m->w.width));
++			if (geo.height <= 2 * (int)c->bw + (int)titlebar_height + 10)
++				geo.height = MAX(MIN((int)roundf(m->w.height * 0.6f), m->w.height), MIN(150, m->w.height));
++			geo.width = MIN(geo.width, m->w.width);
++			geo.height = MIN(geo.height, m->w.height);
++			geo.x = m->w.x + MAX(0, (m->w.width - geo.width) / 2);
++			geo.y = m->w.y + MAX(0, (m->w.height - geo.height) / 2);
++			resize(c, geo, 1);
++			if (c->isfloating) {
++				c->floatgeom = c->geom;
++				c->has_floatgeom = 1;
++			}
++		}
+ 		setfullscreen(c, c->isfullscreen); /* This will call arrange(c->mon) */
+ 		setfloating(c, c->isfloating);
+ 	}
+@@ -2714,6 +3849,11 @@
+ 	 */
+ 	wl_list_init(&clients);
+ 	wl_list_init(&fstack);
++	wl_list_init(&fstack);
++	for (int j = 0; j < SCRATCHPAD_COUNT; j++) {
++		wl_list_init(&scratchpad_clients[j]);
++		scratchpad_visible[j] = 1;
++	}
+ 
+ 	xdg_shell = wlr_xdg_shell_create(dpy, 6);
+ 	wl_signal_add(&xdg_shell->events.new_toplevel, &new_xdg_toplevel);
+@@ -2762,8 +3902,12 @@
+ 	 * Xcursor themes to source cursor images from and makes sure that cursor
+ 	 * images are available at all scale factors on the screen (necessary for
+ 	 * HiDPI support). Scaled cursors will be loaded with each output. */
+-	cursor_mgr = wlr_xcursor_manager_create(NULL, 24);
+-	setenv("XCURSOR_SIZE", "24", 1);
++	cursor_mgr = wlr_xcursor_manager_create(cursor_theme, atoi(cursor_size));
++	setenv("XCURSOR_SIZE", cursor_size, 1);
++	if (cursor_theme)
++		setenv("XCURSOR_THEME", cursor_theme, 1);
++	else
++		unsetenv("XCURSOR_THEME");
+ 
+ 	/*
+ 	 * wlr_cursor *only* displays an image on screen. It does not move around
+@@ -2816,6 +3960,10 @@
+ 	text_input_manager = wlr_text_input_manager_v3_create(dpy);
+ 	input_method_relay = input_method_relay_create();
+ 
++	wl_global_create(dpy, &zdwl_ipc_manager_v2_interface, 2, NULL, dwl_ipc_manager_bind);
++
++	wl_global_create(dpy, &zdwl_ipc_manager_v2_interface, 2, NULL, dwl_ipc_manager_bind);
++
+ 	/* Make sure XWayland clients don't connect to the parent X server,
+ 	 * e.g when running in the x11 backend or the wayland backend and the
+ 	 * compositor has Xwayland support */
+@@ -2882,8 +4030,12 @@
+ void
+ tile(Monitor *m)
+ {
+-	unsigned int mw, my, ty;
+-	int i, n = 0;
++	int oh = (int)gappoh, ov = (int)gappov;
++	int ih = (int)gappih, iv = (int)gappiv;
++	int ax = m->w.x + oh, ay = m->w.y + ov;
++	int aw = m->w.width - 2 * oh, ah = m->w.height - 2 * ov;
++	int nm, mw, my = 0, ty = 0;
++	int i = 0, n = 0;
+ 	Client *c;
+ 
+ 	wl_list_for_each(c, &clients, link)
+@@ -2892,28 +4044,58 @@
+ 	if (n == 0)
+ 		return;
+ 
+-	if (n > m->nmaster)
+-		mw = m->nmaster ? (int)roundf(m->w.width * m->mfact) : 0;
+-	else
+-		mw = m->w.width;
+-	i = my = ty = 0;
++	if (aw <= 0 || ah <= 0) {
++		ax = m->w.x;
++		ay = m->w.y;
++		aw = m->w.width;
++		ah = m->w.height;
++		ih = iv = 0;
++	}
++
++	nm = MIN(n, m->nmaster);
++	if (n > m->nmaster) {
++		if (m->nmaster > 0) {
++			int g = (aw > ih + 2) ? ih : 0;
++			mw = (int)roundf((aw - g) * m->mfact);
++		} else {
++			mw = 0;
++		}
++	} else {
++		mw = aw;
++	}
++
+ 	wl_list_for_each(c, &clients, link) {
++		int h, rem, gap_rem;
+ 		if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
+ 			continue;
+ 		if (i < m->nmaster) {
+-			resize(c, (struct wlr_box){.x = m->w.x, .y = m->w.y + my, .width = mw,
+-				.height = (m->w.height - my) / (MIN(n, m->nmaster) - i)}, 0);
+-			my += c->geom.height;
++			rem = nm - i;
++			gap_rem = (rem - 1) * iv;
++			h = (ah - my > gap_rem + rem) ? (ah - my - gap_rem) / rem : (ah - my) / rem;
++			resize(c, (struct wlr_box){.x = ax, .y = ay + my, .width = mw,
++				.height = MAX(1, h)}, 0);
++			my += c->geom.height + ((ah - my > gap_rem + rem) ? iv : 0);
+ 		} else {
+-			resize(c, (struct wlr_box){.x = m->w.x + mw, .y = m->w.y + ty,
+-				.width = m->w.width - mw, .height = (m->w.height - ty) / (n - i)}, 0);
+-			ty += c->geom.height;
++			int g = (m->nmaster > 0 && aw > ih + 2) ? ih : 0;
++			rem = n - i;
++			gap_rem = (rem - 1) * iv;
++			h = (ah - ty > gap_rem + rem) ? (ah - ty - gap_rem) / rem : (ah - ty) / rem;
++			resize(c, (struct wlr_box){.x = ax + mw + g, .y = ay + ty,
++				.width = MAX(1, aw - mw - g), .height = MAX(1, h)}, 0);
++			ty += c->geom.height + ((ah - ty > gap_rem + rem) ? iv : 0);
+ 		}
+ 		i++;
+ 	}
+ }
+ 
+ void
++togglebar(const Arg *arg) {
++	DwlIpcOutput *ipc_output;
++	wl_list_for_each(ipc_output, &selmon->dwl_ipc_outputs, link)
++		zdwl_ipc_output_v2_send_toggle_visibility(ipc_output->resource);
++}
++
++void
+ togglefloating(const Arg *arg)
+ {
+ 	Client *sel = focustop(selmon);
+@@ -2930,6 +4112,78 @@
+ 		setfullscreen(sel, !sel->isfullscreen);
+ }
+ 
++static int
++split_resize_axis(SplitNode *leaf, int axis, int delta_px)
++{
++	SplitNode *cur = leaf, *anc = leaf->parent;
++	int span;
++	float delta;
++
++	while (anc && anc->split_dir != axis) {
++		cur = anc;
++		anc = cur->parent;
++	}
++	if (anc) {
++		int g = (axis == SPLIT_H) ? (int)gappih : (int)gappiv;
++		span = (axis == SPLIT_H) ? anc->box.width : anc->box.height;
++		if (span > g + 2)
++			span -= g;
++	} else {
++		span = 0;
++	}
++	if (!anc || span <= 0)
++		return 0;
++	delta = (float)delta_px / (float)span;
++	anc->ratio += (cur == anc->left) ? delta : -delta;
++	if (anc->ratio < 0.05f)
++		anc->ratio = 0.05f;
++	if (anc->ratio > 0.95f)
++		anc->ratio = 0.95f;
++	return 1;
++}
++
++void
++moveresizekb(const Arg *arg)
++{
++	Client *c = focustop(selmon);
++	Monitor *m = selmon;
++
++	if (!(m && arg && arg->v && c))
++		return;
++
++	if (!(c->isfloating || m->lt[m->sellt]->arrange == NULL)) {
++		int dw = ((int *)arg->v)[2];
++		int dh = ((int *)arg->v)[3];
++		if (m->lt[m->sellt]->arrange == swaysplit) {
++			SplitNode *leaf = split_find_client(m->pertag->trees[m->pertag->curtag], c);
++			int changed = 0;
++			if (!leaf)
++				return;
++			if (dw != 0)
++				changed |= split_resize_axis(leaf, SPLIT_H, dw);
++			if (dh != 0)
++				changed |= split_resize_axis(leaf, SPLIT_V, dh);
++			if (changed)
++				arrange(m);
++			return;
++		}
++		if (dw != 0)
++			setmfact(&(const Arg){.f = dw > 0 ? 0.03f : -0.03f});
++		return;
++	}
++
++	resize(c, (struct wlr_box){
++		.x = c->geom.x + ((int *)arg->v)[0],
++		.y = c->geom.y + ((int *)arg->v)[1],
++		.width = MAX(32, c->geom.width + ((int *)arg->v)[2]),
++		.height = MAX(32, c->geom.height + ((int *)arg->v)[3]),
++	}, 1);
++	if (c->isfloating) {
++		c->floatgeom = c->geom;
++		c->has_floatgeom = 1;
++	}
++}
++
+ void
+ toggletag(const Arg *arg)
+ {
+@@ -2948,9 +4202,29 @@
+ toggleview(const Arg *arg)
+ {
+ 	uint32_t newtagset;
++	size_t i;
+ 	if (!(newtagset = selmon ? selmon->tagset[selmon->seltags] ^ (arg->ui & TAGMASK) : 0))
+ 		return;
+ 
++	if (newtagset == (uint32_t)~0) {
++		selmon->pertag->prevtag = selmon->pertag->curtag;
++		selmon->pertag->curtag = 0;
++	}
++
++	/* test if the user did not select the same tag */
++	if (!(newtagset & 1 << (selmon->pertag->curtag - 1))) {
++		selmon->pertag->prevtag = selmon->pertag->curtag;
++		for (i = 0; !(newtagset & 1 << i); i++) ;
++		selmon->pertag->curtag = i + 1;
++	}
++
++	/* apply settings for this view */
++	selmon->nmaster = selmon->pertag->nmasters[selmon->pertag->curtag];
++	selmon->mfact = selmon->pertag->mfacts[selmon->pertag->curtag];
++	selmon->sellt = selmon->pertag->sellts[selmon->pertag->curtag];
++	selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt];
++	selmon->lt[selmon->sellt^1] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt^1];
++
+ 	selmon->tagset[selmon->seltags] = newtagset;
+ 	focusclient(focustop(selmon), 1);
+ 	arrange(selmon);
+@@ -3136,6 +4410,7 @@
+ updatetitle(struct wl_listener *listener, void *data)
+ {
+ 	Client *c = wl_container_of(listener, c, set_title);
++	client_update_titlebar(c);
+ 	if (c == focustop(c->mon))
+ 		printstatus();
+ 
+@@ -3161,18 +4436,42 @@
+ 	c->isurgent = 1;
+ 	printstatus();
+ 
+-	if (client_surface(c)->mapped)
++	if (client_surface(c)->mapped) {
+ 		client_set_border_color(c, urgentcolor);
++		client_update_titlebar(c);
++	}
+ }
+ 
+ void
+ view(const Arg *arg)
+ {
++	size_t i, tmptag;
++
+ 	if (!selmon || (arg->ui & TAGMASK) == selmon->tagset[selmon->seltags])
+ 		return;
+ 	selmon->seltags ^= 1; /* toggle sel tagset */
+-	if (arg->ui & TAGMASK)
++	if (arg->ui & ~0) {
+ 		selmon->tagset[selmon->seltags] = arg->ui & TAGMASK;
++		selmon->pertag->prevtag = selmon->pertag->curtag;
++
++		if (arg->ui == TAGMASK)
++			selmon->pertag->curtag = 0;
++		else {
++			for (i = 0; !(arg->ui & 1 << i); i++) ;
++			selmon->pertag->curtag = i + 1;
++		}
++	} else {
++		tmptag = selmon->pertag->prevtag;
++		selmon->pertag->prevtag = selmon->pertag->curtag;
++		selmon->pertag->curtag = tmptag;
++	}
++
++	selmon->nmaster = selmon->pertag->nmasters[selmon->pertag->curtag];
++	selmon->mfact = selmon->pertag->mfacts[selmon->pertag->curtag];
++	selmon->sellt = selmon->pertag->sellts[selmon->pertag->curtag];
++	selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt];
++	selmon->lt[selmon->sellt^1] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt^1];
++
+ 	focusclient(focustop(selmon), 1);
+ 	arrange(selmon);
+ 	printstatus();
+@@ -3218,21 +4517,34 @@
+ 		Client **pc, LayerSurface **pl, double *nx, double *ny)
+ {
+ 	struct wlr_scene_node *node;
++	struct wlr_scene_surface *scene_surface;
+ 	struct wlr_surface *surface = NULL;
++	Client *hit_client = NULL;
+ 	int layer;
+ 
+-	for (layer = NUM_LAYERS - 1; !surface && layer >= 0; layer--) {
++	for (layer = NUM_LAYERS - 1; !surface && !hit_client && layer >= 0; layer--) {
+ 		if (layer == LyrIMPopup ||
+ 				!(node = wlr_scene_node_at(&layers[layer]->node, x, y, nx, ny)))
+ 			continue;
+ 
+-		if (node->type == WLR_SCENE_NODE_BUFFER)
+-			surface = wlr_scene_surface_try_from_buffer(
+-					wlr_scene_buffer_from_node(node))->surface;
++		if (node->type == WLR_SCENE_NODE_BUFFER) {
++			if ((scene_surface = wlr_scene_surface_try_from_buffer(
++					wlr_scene_buffer_from_node(node))))
++				surface = scene_surface->surface;
++			else if (node->data)
++				hit_client = node->data;
++		} else if (node->type == WLR_SCENE_NODE_RECT && node->data) {
++			hit_client = node->data;
++		}
+ 	}
+ 
+ 	if (psurface) *psurface = surface;
+-	toplevel_from_wlr_surface(surface, pc, pl);
++	if (surface)
++		toplevel_from_wlr_surface(surface, pc, pl);
++	else {
++		if (pc) *pc = hit_client;
++		if (pl) *pl = NULL;
++	}
+ }
+ 
+ void
+@@ -3268,6 +4580,13 @@
+ 	arrange(selmon);
+ }
+ 
++void
++entermode(const Arg *arg)
++{
++	active_mode_index = arg->i;
++	printstatus();
++}
++
+ #ifdef XWAYLAND
+ void
+ activatex11(struct wl_listener *listener, void *data)
+@@ -3302,7 +4621,7 @@
+ 	if ((c->isfloating && c != grabc) || !c->mon->lt[c->mon->sellt]->arrange) {
+ 		resize(c, (struct wlr_box){.x = event->x - c->bw,
+ 				.y = event->y - c->bw, .width = event->width + c->bw * 2,
+-				.height = event->height + c->bw * 2}, 0);
++				.height = event->height + c->bw * 2 + (c->isfullscreen ? 0 : titlebar_height)}, 0);
+ 	} else {
+ 		arrange(c->mon);
+ 	}
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile	2026-09-20 12:59:13.000000000 +0300
++++ b/Makefile	2026-11-29 02:58:31.474556631 +0300
+@@ -12,7 +12,7 @@
+ 	-Wfloat-conversion
+ 
+ # CFLAGS / LDFLAGS
+-PKGS      = wayland-server xkbcommon libinput $(XLIBS)
++PKGS      = wayland-server xkbcommon libinput pangocairo $(XLIBS)
+ DWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEVCFLAGS) $(CFLAGS)
+ LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
+ 
+@@ -20,8 +20,9 @@
+ dwl: dwl.c client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
+ 	ext-image-copy-capture-v1-protocol.h \
+ 	pointer-constraints-unstable-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h \
+-	wlr-output-power-management-unstable-v1-protocol.h xdg-shell-protocol.h
+-	$(CC) dwl.c $(DWLCFLAGS) $(LDFLAGS) $(LDLIBS) -o $@
++	wlr-output-power-management-unstable-v1-protocol.h xdg-shell-protocol.h \
++	dwl-ipc-unstable-v2-protocol.h dwl-ipc-unstable-v2-protocol.c simple_scratchpad.h
++	$(CC) dwl.c dwl-ipc-unstable-v2-protocol.c $(DWLCFLAGS) $(LDFLAGS) $(LDLIBS) -o $@
+ 
+ # wayland-scanner is a tool which generates C headers and rigging for Wayland
+ # protocols, which are specified in XML. wlroots requires you to rig these up
+@@ -47,11 +48,17 @@
+ xdg-shell-protocol.h:
+ 	$(WAYLAND_SCANNER) server-header \
+ 		$(WAYLAND_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml $@
++dwl-ipc-unstable-v2-protocol.h:
++	$(WAYLAND_SCANNER) server-header \
++		protocols/dwl-ipc-unstable-v2.xml $@
++dwl-ipc-unstable-v2-protocol.c:
++	$(WAYLAND_SCANNER) private-code \
++        protocols/dwl-ipc-unstable-v2.xml $@
+ 
+ config.h:
+ 	cp config.def.h $@
+ clean:
+-	rm -f dwl *.o *-protocol.h
++	rm -f dwl *.o *-protocol.h *-protocol.c
+ 
+ dist: clean
+ 	mkdir -p dwl-$(VERSION)
+diff -ruN a/protocols/dwl-ipc-unstable-v2.xml b/protocols/dwl-ipc-unstable-v2.xml
+--- a/protocols/dwl-ipc-unstable-v2.xml	1970-01-01 02:00:00.000000000 +0200
++++ b/protocols/dwl-ipc-unstable-v2.xml	2026-11-29 02:58:31.475295588 +0300
+@@ -0,0 +1,191 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++This is largely ripped from somebar's ipc patchset; just with some personal modifications.
++I would probably just submit raphi's patchset but I don't think that would be polite.
++-->
++<protocol name="dwl_ipc_unstable_v2">
++  <description summary="inter-process-communication about dwl's state">
++      This protocol allows clients to update and get updates from dwl.
++
++      Warning! The protocol described in this file is experimental and
++      backward incompatible changes may be made. Backward compatible
++      changes may be added together with the corresponding interface
++      version bump.
++      Backward incompatible changes are done by bumping the version
++      number in the protocol and interface names and resetting the
++      interface version. Once the protocol is to be declared stable,
++      the 'z' prefix and the version number in the protocol and
++      interface names are removed and the interface version number is
++      reset.
++  </description>
++
++  <interface name="zdwl_ipc_manager_v2" version="2">
++    <description summary="manage dwl state">
++      This interface is exposed as a global in wl_registry.
++
++      Clients can use this interface to get a dwl_ipc_output.
++      After binding the client will recieve the dwl_ipc_manager.tags and dwl_ipc_manager.layout events.
++      The dwl_ipc_manager.tags and dwl_ipc_manager.layout events expose tags and layouts to the client.
++    </description>
++
++    <request name="release" type="destructor">
++      <description summary="release dwl_ipc_manager">
++        Indicates that the client will not the dwl_ipc_manager object anymore.
++        Objects created through this instance are not affected.
++      </description>
++    </request>
++
++    <request name="get_output">
++      <description summary="get a dwl_ipc_output for a wl_output">
++        Get a dwl_ipc_output for the specified wl_output.
++      </description>
++      <arg name="id" type="new_id" interface="zdwl_ipc_output_v2"/>
++      <arg name="output" type="object" interface="wl_output"/>
++    </request>
++
++    <event name="tags">
++      <description summary="Announces tag amount">
++        This event is sent after binding.
++        A roundtrip after binding guarantees the client recieved all tags.
++      </description>
++      <arg name="amount" type="uint"/>
++    </event>
++
++    <event name="layout">
++      <description summary="Announces a layout">
++        This event is sent after binding.
++        A roundtrip after binding guarantees the client recieved all layouts.
++      </description>
++      <arg name="name" type="string"/>
++    </event>
++  </interface>
++
++  <interface name="zdwl_ipc_output_v2" version="2">
++    <description summary="control dwl output">
++      Observe and control a dwl output.
++
++      Events are double-buffered:
++      Clients should cache events and redraw when a dwl_ipc_output.frame event is sent.
++
++      Request are not double-buffered:
++      The compositor will update immediately upon request.
++    </description>
++
++    <enum name="tag_state">
++      <entry name="none" value="0" summary="no state"/>
++      <entry name="active" value="1" summary="tag is active"/>
++      <entry name="urgent" value="2" summary="tag has at least one urgent client"/>
++    </enum>
++
++    <request name="release" type="destructor">
++      <description summary="release dwl_ipc_output">
++        Indicates to that the client no longer needs this dwl_ipc_output.
++      </description>
++    </request>
++
++    <event name="toggle_visibility">
++      <description summary="Toggle client visibility">
++        Indicates the client should hide or show themselves.
++        If the client is visible then hide, if hidden then show.
++      </description>
++    </event>
++
++    <event name="active">
++      <description summary="Update the selected output.">
++        Indicates if the output is active. Zero is invalid, nonzero is valid.
++      </description>
++      <arg name="active" type="uint"/>
++    </event>
++
++    <event name="tag">
++      <description summary="Update the state of a tag.">
++        Indicates that a tag has been updated.
++      </description>
++      <arg name="tag" type="uint" summary="Index of the tag"/>
++      <arg name="state" type="uint" enum="tag_state" summary="The state of the tag."/>
++      <arg name="clients" type="uint" summary="The number of clients in the tag."/>
++      <arg name="focused" type="uint" summary="If there is a focused client. Nonzero being valid, zero being invalid."/>
++    </event>
++
++    <event name="layout">
++      <description summary="Update the layout.">
++        Indicates a new layout is selected.
++      </description>
++      <arg name="layout" type="uint" summary="Index of the layout."/>
++    </event>
++
++    <event name="title">
++      <description summary="Update the title.">
++        Indicates the title has changed.
++      </description>
++      <arg name="title" type="string" summary="The new title name."/>
++    </event>
++
++    <event name="appid" since="1">
++      <description summary="Update the appid.">
++        Indicates the appid has changed.
++      </description>
++      <arg name="appid" type="string" summary="The new appid."/>
++    </event>
++
++    <event name="layout_symbol" since="1">
++      <description summary="Update the current layout symbol">
++          Indicates the layout has changed. Since layout symbols are dynamic.
++          As opposed to the zdwl_ipc_manager.layout event, this should take precedence when displaying.
++          You can ignore the zdwl_ipc_output.layout event.
++      </description>
++      <arg name="layout" type="string" summary="The new layout"/>
++    </event>
++
++    <event name="frame">
++      <description summary="The update sequence is done.">
++        Indicates that a sequence of status updates have finished and the client should redraw.
++      </description>
++    </event>
++
++    <request name="set_tags">
++      <description summary="Set the active tags of this output"/>
++      <arg name="tagmask" type="uint" summary="bitmask of the tags that should be set."/>
++      <arg name="toggle_tagset" type="uint" summary="toggle the selected tagset, zero for invalid, nonzero for valid."/>
++    </request>
++
++    <request name="set_client_tags">
++      <description summary="Set the tags of the focused client.">
++        The tags are updated as follows:
++        new_tags = (current_tags AND and_tags) XOR xor_tags
++      </description>
++      <arg name="and_tags" type="uint"/>
++      <arg name="xor_tags" type="uint"/>
++    </request>
++
++    <request name="set_layout">
++      <description summary="Set the layout of this output"/>
++      <arg name="index" type="uint" summary="index of a layout recieved by dwl_ipc_manager.layout"/>
++    </request>
++
++    <!-- Version 2 -->
++    <event name="fullscreen" since="2">
++      <description summary="Update fullscreen status">
++          Indicates if the selected client on this output is fullscreen.
++      </description>
++      <arg name="is_fullscreen" type="uint" summary="If the selected client is fullscreen. Nonzero is valid, zero invalid"/>
++    </event>
++
++    <event name="floating" since="2">
++      <description summary="Update the floating status">
++          Indicates if the selected client on this output is floating.
++      </description>
++      <arg name="is_floating" type="uint" summary="If the selected client is floating. Nonzero is valid, zero invalid"/>
++    </event>
++
++    <event name="focused_geometry" since="2">
++      <description summary="Send focused client geometry">
++          Sends the focused client's geometry (x, y, width, and height) to the client.
++      </description>
++      <arg name="x" type="int" summary="X coordinate of the focused client"/>
++      <arg name="y" type="int" summary="Y coordinate of the focused client"/>
++      <arg name="width" type="int" summary="Width of the focused client"/>
++      <arg name="height" type="int" summary="Height of the focused client"/>
++    </event>
++  </interface>
++</protocol>
+diff -ruN a/simple_scratchpad.h b/simple_scratchpad.h
+--- a/simple_scratchpad.h	1970-01-01 02:00:00.000000000 +0200
++++ b/simple_scratchpad.h	2026-11-29 02:58:31.475368975 +0300
+@@ -0,0 +1,89 @@
++/* ************************************************************************** */
++/*                                                 @@@            @@@@@@@@    */
++/*                                                  @@@          @@@@@@@@@@   */
++/*                                                   @@!         @@!   @@@@   */
++/*                                                    !@!        !@!  @!@!@   */
++/*   simple_scratchpad.h                               @!!       @!@ @! !@!   */
++/*                                                      !!!      !@!!!  !!!   */
++/*   By: julmajustus <julmajustus@tutanota.com>          !!:     !!:!   !!!   */
++/*                                                        ::!    :!:    !:!   */
++/*   Created: 2024/12/19 19:35:02 by jmakkone           ::    ::::::: ::   */
++/*   Updated: 2026/09/20 02:14:02 by julmajustus            : :   : : :  :    */
++/*                                                                            */
++/* ************************************************************************** */
++
++static struct wl_list scratchpad_clients[SCRATCHPAD_COUNT];
++static int scratchpad_visible[SCRATCHPAD_COUNT];
++static int scratchpad_sel = 0;
++
++void
++addscratchpad(const Arg *arg)
++{
++	Client *cc, *c = focustop(selmon);
++
++	if (!c)
++		return;
++	/* Check if the added client is already a scratchpad client */
++	for (int i = 0; i < SCRATCHPAD_COUNT; i++) {
++		wl_list_for_each(cc, &scratchpad_clients[i], link_temp) {
++			if (cc == c)
++				return;
++		}
++	}
++	if (!c->isfloating) {
++		setfloating(c, 1);
++	}
++	wl_list_insert(&scratchpad_clients[scratchpad_sel], &c->link_temp);
++}
++
++void
++togglescratchpad(const Arg *arg)
++{
++	Client *c;
++	Monitor *m = selmon;
++
++	scratchpad_visible[scratchpad_sel] = !scratchpad_visible[scratchpad_sel];
++	if (scratchpad_visible[scratchpad_sel]) {
++		wl_list_for_each(c, &scratchpad_clients[scratchpad_sel], link_temp) {
++			c->mon = m;
++			c->tags = m->tagset[m->seltags];
++			arrange(m);
++			focusclient(c, 1);
++		}
++	} else {
++		wl_list_for_each(c, &scratchpad_clients[scratchpad_sel], link_temp) {
++			c->tags = 0;
++			focusclient(focustop(m), 1);
++			arrange(m);
++		}
++	}
++}
++
++void
++removescratchpad(const Arg *arg)
++{
++	Client *sc, *c = focustop(selmon);
++	if (!c)
++		return;
++	for (int i = 0; i < SCRATCHPAD_COUNT; i++) {
++		/* Check if c is in scratchpad_clients */
++		wl_list_for_each(sc, &scratchpad_clients[i], link_temp) {
++			if (sc == c) {
++				wl_list_remove(&c->link_temp);
++				return;
++			}
++		}
++	}
++}
++
++void
++setscratchpad(const Arg *arg)
++{
++	int idx = arg->i;
++
++	if (idx < 0)
++		idx = 0;
++	else if (idx >= SCRATCHPAD_COUNT)
++		idx = SCRATCHPAD_COUNT - 1;
++	scratchpad_sel = idx;
++}

@@ -1,0 +1,48 @@
+* {
+    border: none;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 24px;
+}
+
+window#waybar {
+    background-color: #000000;
+    color: #ffffff;
+}
+
+#tags button {
+    padding: 0 5px;
+    color: #00f000;
+    background-color: #000000;
+}
+
+#tags button.occupied {
+    color: #00f000;
+    background-color: #000000;
+}
+
+#tags button.focused {
+    color: #ff14ff;
+    background-color: #000000;
+}
+
+#tags button.urgent {
+    color: #ffffff;
+    background-color: #db3279;
+}
+
+#tags button:hover {
+    background: transparent;
+    box-shadow: none;
+    border: none;
+    text-shadow: none;
+}
+
+#window {
+    padding: 0 8px;
+    color: #cba6f7;
+}
+
+#clock, #cpu, #memory, #pulseaudio, #network, #tray {
+    padding: 0 5px;
+    margin: 0 0px;
+}

@@ -1,0 +1,62 @@
+{
+    "layer": "top",
+    "position": "top",
+    "height": 42,
+    "modules-left": ["dwl/tags"],
+    "modules-center": ["cpu", "memory", "custom/gpu", "temperature"],
+    "modules-right": ["network", "pulseaudio", "battery", "custom/disk", "clock", "tray"],
+
+    "dwl/tags": {
+        "num-tags": 10,
+        "hide-vacant": true,
+        "tag-labels": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+    },
+    "clock": {
+        "format": "{:%d-%m-%Y %H:%M:%S}",
+        "interval": 1
+    },
+    "cpu": {
+        "format": "CPU:{usage}%"
+    },
+    "memory": {
+        "format": "RAM:{}%"
+    },
+    "pulseaudio": {
+        "format": "Vol: {volume}%",
+        "format-muted": "Muted "
+    },
+    "battery": {
+        "states": {
+            "warning": 30,
+            "critical": 15
+        },
+        "format": "Bat: {capacity}%",
+        "format-charging": "Bat: {capacity}% (⚡)",
+        "interval": 30
+    },
+    "custom/gpu": {
+        "exec": "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits",
+        "exec-if": "command -v nvidia-smi",
+        "return-type": "",
+        "format": " GPU:{}%",
+        "interval": 2,
+        "tooltip": false
+    },
+    "custom/disk": {
+        "exec": "df -h / | awk 'NR==2 {print $4}'",
+        "format": " Disk: {} ",
+        "interval": 30,
+        "tooltip": false
+    },
+    "network": {
+        "format-wifi": "{essid} ⬇ {bandwidthDownBytes}",
+        "format-ethernet": "Ethernet ⬇ {bandwidthDownBytes}",
+        "format-disconnected": "Disconnected",
+        "interval": 1
+    },
+    "temperature": {
+        "critical-threshold": 80,
+        "format": " {temperatureC}°C ",
+        "interval": 2
+    }
+}

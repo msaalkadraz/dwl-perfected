@@ -1,0 +1,12 @@
+# Build artifacts
+dwl
+*.o
+*-protocol.h
+*-protocol.c
+*.tar.gz
+
+# Arch makepkg artifacts
+pkg/
+src/
+*.pkg.tar.*
+dwl-v*.tar.gz
