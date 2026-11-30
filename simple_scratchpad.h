@@ -42,6 +42,9 @@ togglescratchpad(const Arg *arg)
 	Client *c;
 	Monitor *m = selmon;
 
+	if (!m)
+		return;
+
 	scratchpad_visible[scratchpad_sel] = !scratchpad_visible[scratchpad_sel];
 	if (scratchpad_visible[scratchpad_sel]) {
 		wl_list_for_each(c, &scratchpad_clients[scratchpad_sel], link_temp) {

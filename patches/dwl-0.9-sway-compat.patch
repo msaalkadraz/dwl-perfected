@@ -1,20 +1,436 @@
 diff -ruN a/config.def.h b/config.def.h
 --- a/config.def.h	2026-09-20 12:59:13.000000000 +0300
-+++ b/config.def.h	2026-11-29 02:58:31.474627314 +0300
-@@ -8,6 +8,10 @@
- static const int bypass_surface_visibility = 0;  /* 1 means idle inhibitors will disable idle tracking even if it's surface isn't visible  */
- static const unsigned int borderpx         = 1;  /* border pixel of windows */
++++ b/config.def.h	2026-11-29 14:13:47.156529486 +0300
+@@ -1,60 +1,120 @@
+-/* Taken from https://github.com/djpohly/dwl/issues/466 */
++/* dwl 0.9 configuration (Sway-compatible patchset)
++ * Patches included:
++ *   dwl-ipc-unstable-v2 + pertag, movestack, simple_scratchpad,
++ *   cursortheme, lockedkeys, modes + moveresizekb, autostart,
++ *   Sway-style binary split tree (swaysplit) & window titlebars, XWayland.
++ */
++
+ #define COLOR(hex)    { ((hex >> 24) & 0xFF) / 255.0f, \
+                         ((hex >> 16) & 0xFF) / 255.0f, \
+                         ((hex >> 8) & 0xFF) / 255.0f, \
+                         (hex & 0xFF) / 255.0f }
++
+ /* appearance */
+ static const int sloppyfocus               = 1;  /* focus follows mouse */
+-static const int bypass_surface_visibility = 0;  /* 1 means idle inhibitors will disable idle tracking even if it's surface isn't visible  */
+-static const unsigned int borderpx         = 1;  /* border pixel of windows */
++static const int bypass_surface_visibility = 0;  /* 1 means idle inhibitors disable idle tracking even when hidden */
++static const unsigned int borderpx         = 3;  /* window border thickness */
  static const unsigned int snap             = 32; /* snap pixel */
+-static const float rootcolor[]             = COLOR(0x222222ff);
+-static const float bordercolor[]           = COLOR(0x444444ff);
+-static const float focuscolor[]            = COLOR(0x005577ff);
+-static const float urgentcolor[]           = COLOR(0xff0000ff);
+-/* This conforms to the xdg-protocol. Set the alpha to zero to restore the old behavior */
+-static const float fullscreen_bg[]         = {0.0f, 0.0f, 0.0f, 1.0f}; /* You can also use glsl colors */
 +static const unsigned int gappih           = 10; /* horizontal inner gap between windows */
 +static const unsigned int gappiv           = 10; /* vertical inner gap between windows */
 +static const unsigned int gappoh           = 5;  /* horizontal outer gap between windows and screen edge */
 +static const unsigned int gappov           = 5;  /* vertical outer gap between windows and screen edge */
- static const float rootcolor[]             = COLOR(0x222222ff);
- static const float bordercolor[]           = COLOR(0x444444ff);
- static const float focuscolor[]            = COLOR(0x005577ff);
++static const float rootcolor[]             = COLOR(0x000000ff); /* background #000000 */
++static const float bordercolor[]           = COLOR(0x000000ff); /* unfocused border #000000 */
++static const float focuscolor[]            = COLOR(0x000000ff); /* focused border #000000 (use 0xff14ffff for magenta border) */
++static const float urgentcolor[]           = COLOR(0xdb3279ff); /* urgent border #DB3279 */
++static const float fullscreen_bg[]         = {0.0f, 0.0f, 0.0f, 1.0f};
++
++/* Sway-style window titlebar (for 1080p scale 1, consider height 28 & "JetBrains Mono 14px") */
++static const unsigned int titlebar_height  = 42;
++static const char *titlebar_font           = "JetBrains Mono 28px";
++static const float titlebar_bg[]           = COLOR(0x000000ff);
++static const float titlebar_fg_focus[]     = COLOR(0xff14ffff); /* #FF14FF */
++static const float titlebar_fg_unfocus[]   = COLOR(0x00f000ff); /* #00F000 */
++static const float titlebar_bg_urgent[]    = COLOR(0xdb3279ff); /* #DB3279 */
++static const float titlebar_fg_urgent[]    = COLOR(0xffffffff); /* #FFFFFF */
++
++/* Cursor theme (NULL uses the system default Xcursor theme) */
++static const char *cursor_theme            = NULL;
++static const char cursor_size[]            = "24";
++
++/* modes (Sway: mode "resize") */
++enum {
++	RESIZE,
++};
++static const char *modes_labels[] = {
++	"resize",
++};
+ 
+-/* tagging - TAGCOUNT must be no greater than 31 */
+-#define TAGCOUNT (9)
++#define SCRATCHPAD_COUNT 3
++/* tagging - 10 workspaces (1..9, 0) */
++#define TAGCOUNT (10)
+ 
+ /* logging */
+ static int log_level = WLR_ERROR;
+ 
++/* Autostart (started automatically when dwl starts, killed cleanly on exit) */
++static const char *const autostart[] = {
++	/* Wallpaper: checks ~/.config/dwl/wallpaper.* and ~/Pictures/wallpaper.*, falls back to #000000 */
++	"/bin/sh", "-c",
++	"command -v swaybg >/dev/null 2>&1 || exit 0; "
++	"cfg=\"${XDG_CONFIG_HOME:-$HOME/.config}/dwl\"; wp=\"\"; "
++	"for f in \"$cfg/wallpaper.jpg\" \"$cfg/wallpaper.jpeg\" \"$cfg/wallpaper.png\" "
++	"\"$HOME/Pictures/wallpaper.jpg\" \"$HOME/Pictures/wallpaper.jpeg\" \"$HOME/Pictures/wallpaper.png\"; do "
++	"[ -f \"$f\" ] && wp=\"$f\" && break; done; "
++	"if [ -n \"$wp\" ]; then exec swaybg -i \"$wp\" -m fill; "
++	"else exec swaybg -c '#000000'; fi",
++	NULL,
++	/* Status bar: uses waybar config-dwl/style-dwl.css if installed, otherwise default waybar */
++	"/bin/sh", "-c",
++	"command -v waybar >/dev/null 2>&1 || exit 0; "
++	"cfg=\"${XDG_CONFIG_HOME:-$HOME/.config}/waybar\"; "
++	"if [ -f \"$cfg/config-dwl\" ] && [ -f \"$cfg/style-dwl.css\" ]; then "
++	"exec waybar -c \"$cfg/config-dwl\" -s \"$cfg/style-dwl.css\"; "
++	"else exec waybar; fi",
++	NULL,
++	/* Idle daemon (only started if hypridle is installed) */
++	"/bin/sh", "-c",
++	"command -v hypridle >/dev/null 2>&1 && exec hypridle",
++	NULL,
++	/* D-Bus / systemd / XWayland environment sync */
++	"/bin/sh", "-c",
++	"export XDG_CURRENT_DESKTOP=\"${XDG_CURRENT_DESKTOP:-wlroots}\"; "
++	"dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XCURSOR_THEME XCURSOR_SIZE 2>/dev/null || true; "
++	"systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XCURSOR_THEME XCURSOR_SIZE 2>/dev/null || true; "
++	"if command -v xsettingsd >/dev/null 2>&1; then pkill -x xsettingsd 2>/dev/null || true; xsettingsd & fi; "
++	"if command -v xprop >/dev/null 2>&1 && [ -f \"$HOME/.Xresources\" ]; then "
++	"sleep 0.4; DISPLAY=\"${DISPLAY:-:0}\" xprop -root -f RESOURCE_MANAGER 8s -set RESOURCE_MANAGER \"$(cat \"$HOME/.Xresources\")\" 2>/dev/null || true; fi; "
++	"sleep 0.6; systemctl --user restart xdg-desktop-portal 2>/dev/null || true",
++	NULL,
++	NULL /* terminate */
++};
++
++/* window rules */
+ static const Rule rules[] = {
+ 	/* app_id             title       tags mask     isfloating   monitor */
+-	{ "Gimp_EXAMPLE",     NULL,       0,            1,           -1 }, /* Start on currently visible tags floating, not tiled */
+-	{ "firefox_EXAMPLE",  NULL,       1 << 8,       0,           -1 }, /* Start on ONLY tag "9" */
+-    /* default/example rule: can be changed but cannot be eliminated; at least one rule must exist */
++	{ NULL,               NULL,       0,            0,           -1 },
+ };
+ 
+ /* layout(s) */
+ static const Layout layouts[] = {
+ 	/* symbol     arrange function */
+-	{ "[]=",      tile },
+-	{ "><>",      NULL },    /* no layout function means floating behavior */
+-	{ "[M]",      monocle },
++	{ "[]=",      swaysplit },
++	{ "><>",      NULL },    /* floating */
++	{ "[M]",      monocle }, /* tabbed/stacking equivalent */
++	{ "[T]",      tile },
+ };
+ 
+ /* monitors */
+-/* (x=-1, y=-1) is reserved as an "autoconfigure" monitor position indicator
+- * WARNING: negative values other than (-1, -1) cause problems with Xwayland clients due to
+- * https://gitlab.freedesktop.org/xorg/xserver/-/issues/899 */
+ static const MonitorRule monrules[] = {
+-   /* name        mfact  nmaster scale layout       rotate/reflect                x    y
+-    * example of a HiDPI laptop monitor:
+-    { "eDP-1",    0.5f,  1,      2,    &layouts[0], WL_OUTPUT_TRANSFORM_NORMAL,   -1,  -1 }, */
++	/* name        mfact  nmaster scale layout       rotate/reflect                x    y */
+ 	{ NULL,       0.55f, 1,      1,    &layouts[0], WL_OUTPUT_TRANSFORM_NORMAL,   -1,  -1 },
+-	/* default monitor rule: can be changed but cannot be eliminated; at least one monitor rule must exist */
+ };
+ 
+-/* keyboard */
++/* keyboard (change .layout to your XKB layout, e.g. "us", "tr", "de", or "us,tr") */
+ static const struct xkb_rule_names xkb_rules = {
+-	/* can specify fields: rules, model, layout, variant, options */
+-	/* example:
+-	.options = "ctrl:nocaps",
+-	*/
+-	.options = NULL,
++	.layout = "us",
++	.options = NULL, /* e.g. "grp:alt_shift_toggle" for multiple layouts */
+ };
+ 
+ static const int repeat_rate = 25;
+@@ -68,43 +128,15 @@
+ static const int disable_while_typing = 1;
+ static const int left_handed = 0;
+ static const int middle_button_emulation = 0;
+-/* You can choose between:
+-LIBINPUT_CONFIG_SCROLL_NO_SCROLL
+-LIBINPUT_CONFIG_SCROLL_2FG
+-LIBINPUT_CONFIG_SCROLL_EDGE
+-LIBINPUT_CONFIG_SCROLL_ON_BUTTON_DOWN
+-*/
+ static const enum libinput_config_scroll_method scroll_method = LIBINPUT_CONFIG_SCROLL_2FG;
+-
+-/* You can choose between:
+-LIBINPUT_CONFIG_CLICK_METHOD_NONE
+-LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS
+-LIBINPUT_CONFIG_CLICK_METHOD_CLICKFINGER
+-*/
+ static const enum libinput_config_click_method click_method = LIBINPUT_CONFIG_CLICK_METHOD_BUTTON_AREAS;
+-
+-/* You can choose between:
+-LIBINPUT_CONFIG_SEND_EVENTS_ENABLED
+-LIBINPUT_CONFIG_SEND_EVENTS_DISABLED
+-LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE
+-*/
+ static const uint32_t send_events_mode = LIBINPUT_CONFIG_SEND_EVENTS_ENABLED;
+-
+-/* You can choose between:
+-LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT
+-LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE
+-*/
+ static const enum libinput_config_accel_profile accel_profile = LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE;
+ static const double accel_speed = 0.0;
+-
+-/* You can choose between:
+-LIBINPUT_CONFIG_TAP_MAP_LRM -- 1/2/3 finger tap maps to left/right/middle
+-LIBINPUT_CONFIG_TAP_MAP_LMR -- 1/2/3 finger tap maps to left/middle/right
+-*/
+ static const enum libinput_config_tap_button_map button_map = LIBINPUT_CONFIG_TAP_MAP_LRM;
+ 
+-/* If you want to use the windows key for MODKEY, use WLR_MODIFIER_LOGO */
+-#define MODKEY WLR_MODIFIER_ALT
++/* Super/Logo key */
++#define MODKEY WLR_MODIFIER_LOGO
+ 
+ #define TAGKEYS(KEY,TAG) \
+ 	{ MODKEY,                    KEY,            view,            {.ui = 1 << TAG} }, \
+@@ -112,59 +144,171 @@
+ 	{ MODKEY|WLR_MODIFIER_SHIFT, KEY,            tag,             {.ui = 1 << TAG} }, \
+ 	{ MODKEY|WLR_MODIFIER_CTRL|WLR_MODIFIER_SHIFT,KEY,toggletag,  {.ui = 1 << TAG} }
+ 
+-/* helper for spawning shell commands in the pre dwm-5.0 fashion */
+ #define SHCMD(cmd) { .v = (const char*[]){ "/bin/sh", "-c", cmd, NULL } }
+ 
+ /* commands */
+-static const char *termcmd[] = { "foot", NULL };
+-static const char *menucmd[] = { "wmenu-run", NULL };
++static const char *termcmd[]      = { "kitty", NULL };
++static const char *footcmd[]      = { "foot", NULL };
++static const char *menucmd[]      = {
++	"/bin/sh", "-c",
++	"PATH=\"$HOME/.local/bin:$PATH\" exec wmenu-run "
++	"-N 000000 -n 00f000 -S 000000 -s cba6f7 -f 'monospace 22'",
++	NULL
++};
++static const char *flameshotcmd[] = { "flameshot", "gui", NULL };
++static const char *firefoxcmd[]   = {
++	"/bin/sh", "-c",
++	"PATH=\"$HOME/.local/bin:$PATH\" exec firefox",
++	NULL
++};
++static const char *thunarcmd[]    = { "thunar", NULL };
++static const char *lockcmd[]      = { "swaylock", NULL };
++static const char *exitcmd[]      = {
++	"swaynag", "-t", "warning",
++	"-m", "You pressed the exit shortcut. Do you really want to exit dwl? This will end your Wayland session.",
++	"-B", "Yes, exit dwl", "pkill -x dwl",
++	NULL
++};
+ 
+ static const Key keys[] = {
+-	/* modifier                  key                  function          argument */
+-	{ MODKEY,                    XKB_KEY_p,           spawn,            {.v = menucmd} },
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_Return,      spawn,            {.v = termcmd} },
+-	{ MODKEY,                    XKB_KEY_j,           focusstack,       {.i = +1} },
+-	{ MODKEY,                    XKB_KEY_k,           focusstack,       {.i = -1} },
+-	{ MODKEY,                    XKB_KEY_i,           incnmaster,       {.i = +1} },
+-	{ MODKEY,                    XKB_KEY_d,           incnmaster,       {.i = -1} },
+-	{ MODKEY,                    XKB_KEY_h,           setmfact,         {.f = -0.05f} },
+-	{ MODKEY,                    XKB_KEY_l,           setmfact,         {.f = +0.05f} },
+-	{ MODKEY,                    XKB_KEY_Return,      zoom,             {0} },
+-	{ MODKEY,                    XKB_KEY_Tab,         view,             {0} },
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_c,           killclient,       {0} },
+-	{ MODKEY,                    XKB_KEY_t,           setlayout,        {.v = &layouts[0]} },
+-	{ MODKEY,                    XKB_KEY_f,           setlayout,        {.v = &layouts[1]} },
+-	{ MODKEY,                    XKB_KEY_m,           setlayout,        {.v = &layouts[2]} },
+-	{ MODKEY,                    XKB_KEY_space,       setlayout,        {0} },
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_space,       togglefloating,   {0} },
+-	{ MODKEY,                    XKB_KEY_e,           togglefullscreen, {0} },
+-	{ MODKEY,                    XKB_KEY_0,           view,             {.ui = ~0} },
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_0,           tag,              {.ui = ~0} },
+-	{ MODKEY,                    XKB_KEY_comma,       focusmon,         {.i = WLR_DIRECTION_LEFT} },
+-	{ MODKEY,                    XKB_KEY_period,      focusmon,         {.i = WLR_DIRECTION_RIGHT} },
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_comma,       tagmon,           {.i = WLR_DIRECTION_LEFT} },
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_period,      tagmon,           {.i = WLR_DIRECTION_RIGHT} },
+-	TAGKEYS(                     XKB_KEY_1,           0),
+-	TAGKEYS(                     XKB_KEY_2,           1),
+-	TAGKEYS(                     XKB_KEY_3,           2),
+-	TAGKEYS(                     XKB_KEY_4,           3),
+-	TAGKEYS(                     XKB_KEY_5,           4),
+-	TAGKEYS(                     XKB_KEY_6,           5),
+-	TAGKEYS(                     XKB_KEY_7,           6),
+-	TAGKEYS(                     XKB_KEY_8,           7),
+-	TAGKEYS(                     XKB_KEY_9,           8),
+-	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_q,           quit,             {0} },
+-
+-	/* Ctrl-Alt-Backspace and Ctrl-Alt-Fx used to be handled by X server */
+-	{ WLR_MODIFIER_CTRL|WLR_MODIFIER_ALT,XKB_KEY_BackSpace, quit, {0} },
+-	/* Ctrl-Alt-Fx is used to switch to another VT, if you don't know what a VT is
+-	 * do not remove them.
+-	 */
+-#define CHVT(n) { WLR_MODIFIER_CTRL|WLR_MODIFIER_ALT,XKB_KEY_F##n, chvt, {.ui = (n)} }
++	/* modifier                               key                        function          argument */
++	/* Basics & app launchers */
++	{ MODKEY,                                 XKB_KEY_Return,            spawn,            {.v = termcmd} },
++	{ MODKEY|WLR_MODIFIER_CTRL,               XKB_KEY_Return,            spawn,            {.v = footcmd} },
++	{ MODKEY,                                 XKB_KEY_d,                 spawn,            {.v = menucmd} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_q,                 killclient,       {0} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_a,                 spawn,            {.v = flameshotcmd} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_f,                 spawn,            {.v = firefoxcmd} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_d,                 spawn,            {.v = thunarcmd} },
++	{ MODKEY|WLR_MODIFIER_CTRL,               XKB_KEY_l,                 spawn,            {.v = lockcmd} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_e,                 spawn,            {.v = exitcmd} },
++
++	/* Focus & move windows (Sway-style directional focus, move, and split) */
++	{ MODKEY,                                 XKB_KEY_h,                 focusdir,         {.i = WLR_DIRECTION_LEFT} },
++	{ MODKEY,                                 XKB_KEY_j,                 focusdir,         {.i = WLR_DIRECTION_DOWN} },
++	{ MODKEY,                                 XKB_KEY_k,                 focusdir,         {.i = WLR_DIRECTION_UP} },
++	{ MODKEY,                                 XKB_KEY_l,                 focusdir,         {.i = WLR_DIRECTION_RIGHT} },
++	{ MODKEY,                                 XKB_KEY_Left,              focusdir,         {.i = WLR_DIRECTION_LEFT} },
++	{ MODKEY,                                 XKB_KEY_Down,              focusdir,         {.i = WLR_DIRECTION_DOWN} },
++	{ MODKEY,                                 XKB_KEY_Up,                focusdir,         {.i = WLR_DIRECTION_UP} },
++	{ MODKEY,                                 XKB_KEY_Right,             focusdir,         {.i = WLR_DIRECTION_RIGHT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_h,                 movedir,          {.i = WLR_DIRECTION_LEFT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_j,                 movedir,          {.i = WLR_DIRECTION_DOWN} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_k,                 movedir,          {.i = WLR_DIRECTION_UP} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_l,                 movedir,          {.i = WLR_DIRECTION_RIGHT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_Left,              movedir,          {.i = WLR_DIRECTION_LEFT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_Down,              movedir,          {.i = WLR_DIRECTION_DOWN} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_Up,                movedir,          {.i = WLR_DIRECTION_UP} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_Right,             movedir,          {.i = WLR_DIRECTION_RIGHT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_Return,            zoom,             {0} },
++
++	/* Scratchpad */
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_minus,             addscratchpad,    {0} },
++	{ MODKEY,                                 XKB_KEY_minus,             togglescratchpad, {0} },
++	{ MODKEY|WLR_MODIFIER_CTRL,               XKB_KEY_minus,             removescratchpad, {0} },
++
++	/* Resize mode */
++	{ MODKEY,                                 XKB_KEY_r,                 entermode,        {.i = RESIZE} },
++
++	/* Split & layouts */
++	{ MODKEY,                                 XKB_KEY_b,                 splith,           {0} },
++	{ MODKEY,                                 XKB_KEY_v,                 splitv,           {0} },
++	{ MODKEY,                                 XKB_KEY_e,                 togglesplit,      {0} },
++	{ MODKEY,                                 XKB_KEY_i,                 incnmaster,       {.i = +1} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_i,                 incnmaster,       {.i = -1} },
++	{ MODKEY,                                 XKB_KEY_t,                 setlayout,        {.v = &layouts[0]} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_t,                 setlayout,        {.v = &layouts[1]} },
++	{ MODKEY,                                 XKB_KEY_s,                 setlayout,        {.v = &layouts[2]} },
++	{ MODKEY,                                 XKB_KEY_w,                 setlayout,        {.v = &layouts[2]} },
++	{ MODKEY,                                 XKB_KEY_m,                 setlayout,        {.v = &layouts[2]} },
++	{ MODKEY,                                 XKB_KEY_space,             focusmode,        {0} },
++	{ MODKEY|WLR_MODIFIER_CTRL,               XKB_KEY_space,             setlayout,        {0} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_space,             togglefloating,   {0} },
++	{ MODKEY,                                 XKB_KEY_f,                 togglefullscreen, {0} },
++	{ MODKEY,                                 XKB_KEY_Tab,               view,             {0} },
++
++	/* Multi-monitor navigation */
++	{ MODKEY,                                 XKB_KEY_comma,             focusmon,         {.i = WLR_DIRECTION_LEFT} },
++	{ MODKEY,                                 XKB_KEY_period,            focusmon,         {.i = WLR_DIRECTION_RIGHT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_comma,             tagmon,           {.i = WLR_DIRECTION_LEFT} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_period,            tagmon,           {.i = WLR_DIRECTION_RIGHT} },
++
++	/* Workspaces / Tags 1..10 (1..9, 0) */
++	TAGKEYS(                                  XKB_KEY_1,                 0),
++	TAGKEYS(                                  XKB_KEY_2,                 1),
++	TAGKEYS(                                  XKB_KEY_3,                 2),
++	TAGKEYS(                                  XKB_KEY_4,                 3),
++	TAGKEYS(                                  XKB_KEY_5,                 4),
++	TAGKEYS(                                  XKB_KEY_6,                 5),
++	TAGKEYS(                                  XKB_KEY_7,                 6),
++	TAGKEYS(                                  XKB_KEY_8,                 7),
++	TAGKEYS(                                  XKB_KEY_9,                 8),
++	TAGKEYS(                                  XKB_KEY_0,                 9),
++	{ MODKEY,                                 XKB_KEY_grave,             view,             {.ui = ~0} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_grave,             tag,              {.ui = ~0} },
++
++	/* Volume & Mic (PulseAudio / PipeWire pactl) */
++	{ 0,                                      XKB_KEY_XF86AudioMute,         spawn, SHCMD("pactl set-sink-mute @DEFAULT_SINK@ toggle") },
++	{ 0,                                      XKB_KEY_XF86AudioLowerVolume,  spawn, SHCMD("pactl set-sink-volume @DEFAULT_SINK@ -5%") },
++	{ 0,                                      XKB_KEY_XF86AudioRaiseVolume,  spawn, SHCMD("pactl set-sink-volume @DEFAULT_SINK@ +5%") },
++	{ 0,                                      XKB_KEY_XF86AudioMicMute,      spawn, SHCMD("pactl set-source-mute @DEFAULT_SOURCE@ toggle") },
++
++	/* Media controls (playerctl) */
++	{ 0,                                      XKB_KEY_XF86AudioPlay,         spawn, SHCMD("playerctl play-pause") },
++	{ 0,                                      XKB_KEY_XF86AudioPause,        spawn, SHCMD("playerctl play-pause") },
++	{ 0,                                      XKB_KEY_XF86AudioPrev,         spawn, SHCMD("playerctl previous") },
++	{ 0,                                      XKB_KEY_XF86AudioNext,         spawn, SHCMD("playerctl next") },
++	{ 0,                                      XKB_KEY_XF86AudioStop,         spawn, SHCMD("playerctl stop") },
++
++	/* Screen brightness (brightnessctl) */
++	{ 0,                                      XKB_KEY_XF86MonBrightnessDown, spawn, SHCMD("brightnessctl set 5%-") },
++	{ 0,                                      XKB_KEY_XF86MonBrightnessUp,   spawn, SHCMD("brightnessctl set 5%+") },
++
++	/* Screenshot (grim) */
++	{ 0,                                      XKB_KEY_Print,                 spawn, SHCMD("grim") },
++
++	/* Emergency quit & VT switching */
++	{ WLR_MODIFIER_CTRL|WLR_MODIFIER_ALT,     XKB_KEY_BackSpace,         quit,             {0} },
++#define CHVT(n) { WLR_MODIFIER_CTRL|WLR_MODIFIER_ALT, XKB_KEY_F##n, chvt, {.ui = (n)} }
++	CHVT(1), CHVT(2), CHVT(3), CHVT(4), CHVT(5), CHVT(6),
++	CHVT(7), CHVT(8), CHVT(9), CHVT(10), CHVT(11), CHVT(12),
++};
++
++/* Mode keybindings (mode "resize") */
++static const Modekey modekeys[] = {
++	/* mode    { modifier, key, function, argument } */
++	{ RESIZE, { 0, XKB_KEY_h,      moveresizekb, {.v = (int[]){  0, 0, -10,   0 }} } },
++	{ RESIZE, { 0, XKB_KEY_j,      moveresizekb, {.v = (int[]){  0, 0,   0,  10 }} } },
++	{ RESIZE, { 0, XKB_KEY_k,      moveresizekb, {.v = (int[]){  0, 0,   0, -10 }} } },
++	{ RESIZE, { 0, XKB_KEY_l,      moveresizekb, {.v = (int[]){  0, 0,  10,   0 }} } },
++	{ RESIZE, { 0, XKB_KEY_Left,   moveresizekb, {.v = (int[]){  0, 0, -10,   0 }} } },
++	{ RESIZE, { 0, XKB_KEY_Down,   moveresizekb, {.v = (int[]){  0, 0,   0,  10 }} } },
++	{ RESIZE, { 0, XKB_KEY_Up,     moveresizekb, {.v = (int[]){  0, 0,   0, -10 }} } },
++	{ RESIZE, { 0, XKB_KEY_Right,  moveresizekb, {.v = (int[]){  0, 0,  10,   0 }} } },
++	{ RESIZE, { 0, XKB_KEY_Return, entermode,    {.i = NORMAL} } },
++	{ RESIZE, { 0, XKB_KEY_Escape, entermode,    {.i = NORMAL} } },
++	{ RESIZE, { MODKEY, XKB_KEY_r, entermode,    {.i = NORMAL} } },
++};
++
++/* Locked-screen keybindings */
++static const Key lockedkeys[] = {
++	{ 0, XKB_KEY_XF86AudioMute,         spawn, SHCMD("pactl set-sink-mute @DEFAULT_SINK@ toggle") },
++	{ 0, XKB_KEY_XF86AudioLowerVolume,  spawn, SHCMD("pactl set-sink-volume @DEFAULT_SINK@ -5%") },
++	{ 0, XKB_KEY_XF86AudioRaiseVolume,  spawn, SHCMD("pactl set-sink-volume @DEFAULT_SINK@ +5%") },
++	{ 0, XKB_KEY_XF86AudioMicMute,      spawn, SHCMD("pactl set-source-mute @DEFAULT_SOURCE@ toggle") },
++	{ 0, XKB_KEY_XF86AudioPlay,         spawn, SHCMD("playerctl play-pause") },
++	{ 0, XKB_KEY_XF86AudioPause,        spawn, SHCMD("playerctl play-pause") },
++	{ 0, XKB_KEY_XF86AudioPrev,         spawn, SHCMD("playerctl previous") },
++	{ 0, XKB_KEY_XF86AudioNext,         spawn, SHCMD("playerctl next") },
++	{ 0, XKB_KEY_XF86AudioStop,         spawn, SHCMD("playerctl stop") },
++	{ 0, XKB_KEY_XF86MonBrightnessDown, spawn, SHCMD("brightnessctl set 5%-") },
++	{ 0, XKB_KEY_XF86MonBrightnessUp,   spawn, SHCMD("brightnessctl set 5%+") },
++	{ WLR_MODIFIER_CTRL|WLR_MODIFIER_ALT, XKB_KEY_BackSpace, quit, {0} },
+ 	CHVT(1), CHVT(2), CHVT(3), CHVT(4), CHVT(5), CHVT(6),
+ 	CHVT(7), CHVT(8), CHVT(9), CHVT(10), CHVT(11), CHVT(12),
+ };
+ 
++/* Mouse bindings */
+ static const Button buttons[] = {
+ 	{ MODKEY, BTN_LEFT,   moveresize,     {.ui = CurMove} },
+ 	{ MODKEY, BTN_MIDDLE, togglefloating, {0} },
+@@ -172,6 +316,5 @@
+ };
+ 
+ static const Axis axes[] = {
+-	{ MODKEY, AxisUp,   spawn, SHCMD("volume-up_EXAMPLE") },
+-	{ MODKEY, AxisDown, spawn, SHCMD("volume-down_EXAMPLE") },
++	{ 0, 0, NULL, {0} },
+ };
 diff -ruN a/config.mk b/config.mk
 --- a/config.mk	2026-09-20 12:59:13.000000000 +0300
-+++ b/config.mk	2026-11-29 02:58:31.474670401 +0300
++++ b/config.mk	2026-11-29 14:13:05.468668796 +0300
+@@ -1,4 +1,4 @@
+-_VERSION = 0.9-dev
++_VERSION = 0.9-sway-compat
+ VERSION  = `git describe --tags --dirty 2>/dev/null || echo $(_VERSION)`
+ 
+ PKG_CONFIG = pkg-config
 @@ -27,8 +27,8 @@
  XWAYLAND =
  XLIBS =
@@ -28,7 +444,7 @@ diff -ruN a/config.mk b/config.mk
  # To avoid warnings about them, we do not use -std=c99 and instead of using the
 diff -ruN a/dwl.c b/dwl.c
 --- a/dwl.c	2026-09-20 12:59:13.000000000 +0300
-+++ b/dwl.c	2026-11-29 13:28:10.610125368 +0300
++++ b/dwl.c	2026-11-30 10:43:56.980299148 +0300
 @@ -1,20 +1,24 @@
  /*
   * See LICENSE file for copyright and license details.
@@ -131,7 +547,15 @@ diff -ruN a/dwl.c b/dwl.c
  	unsigned int seltags;
  	unsigned int sellt;
  	uint32_t tagset[2];
-@@ -260,17 +287,20 @@
+@@ -225,6 +252,7 @@
+ 	int nmaster;
+ 	char ltsymbol[16];
+ 	int asleep;
++	int destroying;
+ };
+ 
+ typedef struct {
+@@ -260,17 +288,20 @@
  } SessionLock;
  
  /* function declarations */
@@ -152,7 +576,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void cleanup(void);
  static void cleanupmon(struct wl_listener *listener, void *data);
  static void cleanuplisteners(void);
-@@ -303,7 +333,20 @@
+@@ -303,7 +334,20 @@
  static void destroysessionlock(struct wl_listener *listener, void *data);
  static void destroykeyboardgroup(struct wl_listener *listener, void *data);
  static Monitor *dirtomon(enum wlr_direction dir);
@@ -173,7 +597,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void focusmon(const Arg *arg);
  static void focusstack(const Arg *arg);
  static Client *focustop(Monitor *m);
-@@ -313,6 +356,8 @@
+@@ -313,6 +357,8 @@
  static void incnmaster(const Arg *arg);
  static void inputdevice(struct wl_listener *listener, void *data);
  static const Key *keybinding(uint32_t mods, xkb_keysym_t sym);
@@ -182,7 +606,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void keypress(struct wl_listener *listener, void *data);
  static void keypressmod(struct wl_listener *listener, void *data);
  static int keyrepeat(void *data);
-@@ -321,6 +366,8 @@
+@@ -321,6 +367,8 @@
  static void mapnotify(struct wl_listener *listener, void *data);
  static void maximizenotify(struct wl_listener *listener, void *data);
  static void monocle(Monitor *m);
@@ -191,7 +615,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void motionabsolute(struct wl_listener *listener, void *data);
  static void motionnotify(uint32_t time, struct wlr_input_device *device, double sx,
  		double sy, double sx_unaccel, double sy_unaccel);
-@@ -335,6 +382,7 @@
+@@ -335,6 +383,7 @@
  static void powermgrsetmode(struct wl_listener *listener, void *data);
  static void quit(const Arg *arg);
  static void rendermon(struct wl_listener *listener, void *data);
@@ -199,7 +623,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void requestdecorationmode(struct wl_listener *listener, void *data);
  static void requeststartdrag(struct wl_listener *listener, void *data);
  static void requestmonstate(struct wl_listener *listener, void *data);
-@@ -348,15 +396,24 @@
+@@ -348,15 +397,25 @@
  static void setmfact(const Arg *arg);
  static void setmon(Client *c, Monitor *m, uint32_t newtags);
  static void setpsel(struct wl_listener *listener, void *data);
@@ -208,6 +632,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void setup(void);
  static void spawn(const Arg *arg);
 +static void split_free_tree(SplitNode *n);
++static void split_remove_client(Client *c);
 +static void splith(const Arg *arg);
 +static void splitv(const Arg *arg);
  static void startdrag(struct wl_listener *listener, void *data);
@@ -224,7 +649,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void toggletag(const Arg *arg);
  static void toggleview(const Arg *arg);
  static void unlocksession(struct wl_listener *listener, void *data);
-@@ -372,9 +429,12 @@
+@@ -372,9 +431,12 @@
  static void xytonode(double x, double y, struct wlr_surface **psurface,
  		Client **pc, LayerSurface **pl, double *nx, double *ny);
  static void zoom(const Arg *arg);
@@ -237,7 +662,7 @@ diff -ruN a/dwl.c b/dwl.c
  static int locked;
  static void *exclusive_focus;
  static Client *focused_client;
-@@ -424,11 +484,15 @@
+@@ -424,11 +486,15 @@
  static unsigned int cursor_mode;
  static Client *grabc;
  static int grabcx, grabcy; /* client-relative */
@@ -253,7 +678,7 @@ diff -ruN a/dwl.c b/dwl.c
  static int consumed[KEY_MAX + 1];
  
  /* global event handlers */
-@@ -462,6 +526,9 @@
+@@ -462,6 +528,9 @@
  static struct wl_listener new_session_lock = {.notify = locksession};
  static struct wl_listener new_foreign_toplevel_capture_request = {.notify = capturerequest};
  
@@ -263,7 +688,7 @@ diff -ruN a/dwl.c b/dwl.c
  #ifdef XWAYLAND
  static void activatex11(struct wl_listener *listener, void *data);
  static void associatex11(struct wl_listener *listener, void *data);
-@@ -484,25 +551,51 @@
+@@ -484,25 +553,51 @@
  
  #include "ime.h"
  
@@ -319,7 +744,25 @@ diff -ruN a/dwl.c b/dwl.c
  	}
  
  	if (c->geom.x >= bbox->x + bbox->width)
-@@ -651,6 +744,26 @@
+@@ -550,7 +645,7 @@
+ {
+ 	Client *c;
+ 
+-	if (!m->wlr_output->enabled)
++	if (!m || m->destroying || !m->wlr_output->enabled)
+ 		return;
+ 
+ 	wl_list_for_each(c, &clients, link) {
+@@ -617,7 +712,7 @@
+ 		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+ 		ZWLR_LAYER_SHELL_V1_LAYER_TOP,
+ 	};
+-	if (!m->wlr_output->enabled)
++	if (!m || m->destroying || !m->wlr_output->enabled)
+ 		return;
+ 
+ 	/* Arrange exclusive surfaces from top->bottom */
+@@ -651,6 +746,26 @@
  }
  
  void
@@ -346,7 +789,7 @@ diff -ruN a/dwl.c b/dwl.c
  axisnotify(struct wl_listener *listener, void *data)
  {
  	/* This event is forwarded by the cursor when a pointer emits an axis event,
-@@ -688,6 +801,7 @@
+@@ -688,6 +803,7 @@
  	struct wlr_pointer_button_event *event = data;
  	struct wlr_keyboard *keyboard;
  	uint32_t mods;
@@ -354,7 +797,7 @@ diff -ruN a/dwl.c b/dwl.c
  	Client *c = NULL;
  	LayerSurface *l = NULL;
  	const Button *b;
-@@ -703,7 +817,7 @@
+@@ -703,7 +819,7 @@
  
  		/* Change focus if the button was _pressed_ over a client
  		   or a layer surface with on-demand keyboard interactivity */
@@ -363,7 +806,7 @@ diff -ruN a/dwl.c b/dwl.c
  		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
  			focusclient(c, 1);
  		} else if (l && l->layer_surface->current.keyboard_interactive) {
-@@ -720,6 +834,14 @@
+@@ -720,6 +836,14 @@
  				return;
  			}
  		}
@@ -378,7 +821,7 @@ diff -ruN a/dwl.c b/dwl.c
  		break;
  	case WL_POINTER_BUTTON_STATE_RELEASED:
  		/* If you released any buttons, we exit interactive move/resize mode. */
-@@ -731,6 +853,10 @@
+@@ -731,6 +855,10 @@
  			/* Drop the window off on its new monitor */
  			selmon = xytomon(cursor->x, cursor->y);
  			setmon(grabc, selmon, 0);
@@ -389,7 +832,7 @@ diff -ruN a/dwl.c b/dwl.c
  			grabc = NULL;
  			return;
  		}
-@@ -789,12 +915,21 @@
+@@ -789,12 +917,21 @@
  void
  cleanup(void)
  {
@@ -411,7 +854,7 @@ diff -ruN a/dwl.c b/dwl.c
  	if (child_pid > 0) {
  		kill(-child_pid, SIGTERM);
  		waitpid(child_pid, NULL, 0);
-@@ -823,6 +958,10 @@
+@@ -823,6 +960,10 @@
  	LayerSurface *l, *tmp;
  	size_t i;
  
@@ -422,17 +865,48 @@ diff -ruN a/dwl.c b/dwl.c
  	/* m->layers[i] are intentionally not unlinked */
  	for (i = 0; i < LENGTH(m->layers); i++) {
  		wl_list_for_each_safe(l, tmp, &m->layers[i], link)
-@@ -839,6 +978,9 @@
+@@ -836,10 +977,15 @@
+ 	if (m->lock_surface)
+ 		destroylocksurface(&m->destroy_lock_surface, NULL);
+ 	m->wlr_output->data = NULL;
++	m->destroying = 1;
  	wlr_output_layout_remove(output_layout, m->wlr_output);
  	wlr_scene_output_destroy(m->scene_output);
  
+ 	closemon(m);
 +	for (i = 0; i <= TAGCOUNT; i++)
 +		split_free_tree(m->pertag->trees[i]);
 +	free(m->pertag);
- 	closemon(m);
++	m->pertag = NULL;
  	wlr_scene_node_destroy(&m->fullscreen_bg->node);
  	free(m);
-@@ -1150,6 +1292,8 @@
+ }
+@@ -1119,13 +1265,21 @@
+ {
+ 	SessionLock *lock = wl_container_of(listener, lock, new_surface);
+ 	struct wlr_session_lock_surface_v1 *lock_surface = data;
+-	Monitor *m = lock_surface->output->data;
+-	struct wlr_scene_tree *scene_tree = lock_surface->surface->data
++	Monitor *m = lock_surface->output ? lock_surface->output->data : NULL;
++	struct wlr_scene_tree *scene_tree;
++
++	if (!m || m->destroying)
++		return;
++	if (m->lock_surface)
++		wl_list_remove(&m->destroy_lock_surface.link);
++
++	scene_tree = lock_surface->surface->data
+ 			= wlr_scene_subsurface_tree_create(lock->scene, lock_surface->surface);
+ 	m->lock_surface = lock_surface;
+ 
+ 	wlr_scene_node_set_position(&scene_tree->node, m->m.x, m->m.y);
+-	wlr_session_lock_surface_v1_configure(lock_surface, m->m.width, m->m.height);
++	if (m->m.width > 0 && m->m.height > 0)
++		wlr_session_lock_surface_v1_configure(lock_surface, m->m.width, m->m.height);
+ 
+ 	LISTEN(&lock_surface->events.destroy, &m->destroy_lock_surface, destroylocksurface);
+ 
+@@ -1150,6 +1304,8 @@
  	m = wlr_output->data = ecalloc(1, sizeof(*m));
  	m->wlr_output = wlr_output;
  
@@ -441,7 +915,7 @@ diff -ruN a/dwl.c b/dwl.c
  	for (i = 0; i < LENGTH(m->layers); i++)
  		wl_list_init(&m->layers[i]);
  
-@@ -1189,6 +1333,18 @@
+@@ -1189,6 +1345,18 @@
  	wl_list_insert(&mons, &m->link);
  	printstatus();
  
@@ -460,7 +934,40 @@ diff -ruN a/dwl.c b/dwl.c
  	/* The xdg-protocol specifies:
  	 *
  	 * If the fullscreened surface is not opaque, the compositor must make
-@@ -1427,10 +1583,23 @@
+@@ -1405,17 +1573,27 @@
+ destroylocksurface(struct wl_listener *listener, void *data)
+ {
+ 	Monitor *m = wl_container_of(listener, m, destroy_lock_surface);
+-	struct wlr_session_lock_surface_v1 *surface, *lock_surface = m->lock_surface;
++	struct wlr_session_lock_surface_v1 *surface, *next = NULL;
++	struct wlr_session_lock_surface_v1 *lock_surface = m->lock_surface;
+ 
+ 	m->lock_surface = NULL;
+ 	wl_list_remove(&m->destroy_lock_surface.link);
+ 
+-	if (lock_surface->surface != seat->keyboard_state.focused_surface)
++	if (!lock_surface || lock_surface->surface != seat->keyboard_state.focused_surface)
+ 		return;
+ 
+-	if (locked && cur_lock && !wl_list_empty(&cur_lock->surfaces)) {
+-		surface = wl_container_of(cur_lock->surfaces.next, surface, link);
+-		client_notify_enter(surface->surface, wlr_seat_get_keyboard(seat));
++	if (locked && cur_lock) {
++		wl_list_for_each(surface, &cur_lock->surfaces, link) {
++			Monitor *sm = surface->output ? surface->output->data : NULL;
++			if (surface != lock_surface && sm && !sm->destroying) {
++				next = surface;
++				break;
++			}
++		}
++		if (next)
++			client_notify_enter(next->surface, wlr_seat_get_keyboard(seat));
++		else
++			wlr_seat_keyboard_clear_focus(seat);
+ 	} else if (!locked) {
+ 		focusclient(focustop(selmon), 1);
+ 	} else {
+@@ -1427,10 +1605,24 @@
  destroynotify(struct wl_listener *listener, void *data)
  {
  	/* Called when the xdg_toplevel is destroyed. */
@@ -482,10 +989,20 @@ diff -ruN a/dwl.c b/dwl.c
 +		}
 +	}
 +scratchpad_destroy_done:;
++	split_remove_client(c);
  #ifdef XWAYLAND
  	if (c->type != XDGShell) {
  		wl_list_remove(&c->activate.link);
-@@ -1505,6 +1674,219 @@
+@@ -1491,7 +1683,7 @@
+ dirtomon(enum wlr_direction dir)
+ {
+ 	struct wlr_output *next;
+-	if (!wlr_output_layout_get(output_layout, selmon->wlr_output))
++	if (!selmon || !wlr_output_layout_get(output_layout, selmon->wlr_output))
+ 		return selmon;
+ 	if ((next = wlr_output_layout_adjacent_output(output_layout,
+ 			dir, selmon->wlr_output, selmon->m.x, selmon->m.y)))
+@@ -1505,6 +1697,224 @@
  }
  
  void
@@ -514,10 +1031,15 @@ diff -ruN a/dwl.c b/dwl.c
 +dwl_ipc_manager_get_output(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *output)
 +{
 +	DwlIpcOutput *ipc_output;
-+	Monitor *monitor = wlr_output_from_resource(output)->data;
++	struct wlr_output *wlr_output = wlr_output_from_resource(output);
++	Monitor *monitor = wlr_output ? wlr_output->data : NULL;
 +	struct wl_resource *output_resource = wl_resource_create(client, &zdwl_ipc_output_v2_interface, wl_resource_get_version(resource), id);
 +	if (!output_resource)
 +		return;
++	if (!monitor || monitor->destroying) {
++		wl_resource_set_implementation(output_resource, &dwl_output_implementation, NULL, NULL);
++		return;
++	}
 +
 +	ipc_output = ecalloc(1, sizeof(*ipc_output));
 +	ipc_output->resource = output_resource;
@@ -705,7 +1227,7 @@ diff -ruN a/dwl.c b/dwl.c
  focusclient(Client *c, int lift)
  {
  	struct wlr_surface *old = seat->keyboard_state.focused_surface;
-@@ -1540,8 +1922,11 @@
+@@ -1540,8 +1950,11 @@
  
  		/* Don't change border color if there is an exclusive focus or we are
  		 * handling a drag operation */
@@ -718,7 +1240,7 @@ diff -ruN a/dwl.c b/dwl.c
  	}
  
  	/* If an overlay is focused, don't focus or activate the client,
-@@ -1558,6 +1943,8 @@
+@@ -1558,6 +1971,8 @@
  		struct wlr_surface *s = client_surface(focused_client);
  		if (c)
  			client_set_border_color(focused_client, bordercolor);
@@ -727,7 +1249,7 @@ diff -ruN a/dwl.c b/dwl.c
  		if (s && s->mapped)
  			client_activate_surface(s, 0);
  		focused_client = NULL;
-@@ -1673,10 +2060,24 @@
+@@ -1673,10 +2088,24 @@
  void
  handlesig(int signo)
  {
@@ -755,7 +1277,7 @@ diff -ruN a/dwl.c b/dwl.c
  }
  
  void
-@@ -1684,7 +2085,7 @@
+@@ -1684,7 +2113,7 @@
  {
  	if (!arg || !selmon)
  		return;
@@ -764,7 +1286,7 @@ diff -ruN a/dwl.c b/dwl.c
  	arrange(selmon);
  }
  
-@@ -1727,6 +2128,10 @@
+@@ -1727,6 +2156,10 @@
  	 * processing.
  	 */
  	const Key *k;
@@ -775,7 +1297,7 @@ diff -ruN a/dwl.c b/dwl.c
  	for (k = keys; k < END(keys); k++) {
  		if (CLEANMASK(mods) == CLEANMASK(k->mod) && sym == k->keysym && k->func)
  			return k;
-@@ -1734,6 +2139,33 @@
+@@ -1734,6 +2167,33 @@
  	return NULL;
  }
  
@@ -809,7 +1331,7 @@ diff -ruN a/dwl.c b/dwl.c
  void
  keypress(struct wl_listener *listener, void *data)
  {
-@@ -1756,11 +2188,12 @@
+@@ -1756,11 +2216,12 @@
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
  
@@ -826,7 +1348,7 @@ diff -ruN a/dwl.c b/dwl.c
  			if (key) {
  				consumed[event->keycode] = 1;
  				key->func(&key->arg);
-@@ -1817,7 +2250,9 @@
+@@ -1817,7 +2278,9 @@
  			1000 / group->wlr_group->keyboard.repeat_info.rate);
  
  	for (int i = 0; i < 2; i++) {
@@ -837,7 +1359,7 @@ diff -ruN a/dwl.c b/dwl.c
  		if (key) {
  			key->func(&key->arg);
  			break;
-@@ -1901,10 +2336,12 @@
+@@ -1901,10 +2364,12 @@
  				c->isurgent ? urgentcolor : bordercolor);
  		c->border[i]->node.data = c;
  	}
@@ -852,7 +1374,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	/* Insert this client into client lists. */
  	wl_list_insert(&clients, &c->link);
-@@ -1978,6 +2415,494 @@
+@@ -1978,6 +2443,522 @@
  		wlr_scene_node_raise_to_top(&c->scene->node);
  }
  
@@ -881,19 +1403,22 @@ diff -ruN a/dwl.c b/dwl.c
 +}
 +
 +static SplitNode *
-+split_prune_node(SplitNode *n, Monitor *m)
++split_filter_node(SplitNode *n, Monitor *m, Client *remove_c)
 +{
 +	SplitNode *keep;
 +	if (!n)
 +		return NULL;
 +	if (n->client) {
-+		if (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen)
++		int keep_leaf = remove_c
++			? (n->client != remove_c)
++			: (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen);
++		if (keep_leaf)
 +			return n;
 +		free(n);
 +		return NULL;
 +	}
-+	n->left = split_prune_node(n->left, m);
-+	n->right = split_prune_node(n->right, m);
++	n->left = split_filter_node(n->left, m, remove_c);
++	n->right = split_filter_node(n->right, m, remove_c);
 +	if (!n->left && !n->right) {
 +		free(n);
 +		return NULL;
@@ -918,9 +1443,27 @@ diff -ruN a/dwl.c b/dwl.c
 +static void
 +split_prune(SplitNode **root, Monitor *m)
 +{
-+	*root = split_prune_node(*root, m);
++	*root = split_filter_node(*root, m, NULL);
 +	if (*root)
 +		(*root)->parent = NULL;
++}
++
++static void
++split_remove_client(Client *c)
++{
++	Monitor *m;
++	int i;
++	if (!c)
++		return;
++	wl_list_for_each(m, &mons, link) {
++		if (!m->pertag)
++			continue;
++		for (i = 0; i <= TAGCOUNT; i++) {
++			m->pertag->trees[i] = split_filter_node(m->pertag->trees[i], NULL, c);
++			if (m->pertag->trees[i])
++				m->pertag->trees[i]->parent = NULL;
++		}
++	}
 +}
 +
 +static void
@@ -1046,10 +1589,17 @@ diff -ruN a/dwl.c b/dwl.c
 +void
 +swaysplit(Monitor *m)
 +{
-+	SplitNode **root = &m->pertag->trees[m->pertag->curtag];
++	SplitNode **root;
 +	Client *c;
-+	struct wlr_box area = m->w;
-+	int oh = (int)gappoh, ov = (int)gappov;
++	struct wlr_box area;
++	int oh, ov;
++
++	if (!m || !m->pertag)
++		return;
++	root = &m->pertag->trees[m->pertag->curtag];
++	area = m->w;
++	oh = (int)gappoh;
++	ov = (int)gappov;
 +
 +	if (area.width > 2 * oh && area.height > 2 * ov) {
 +		area.x += oh;
@@ -1347,7 +1897,7 @@ diff -ruN a/dwl.c b/dwl.c
  void
  motionabsolute(struct wl_listener *listener, void *data)
  {
-@@ -2034,7 +2959,7 @@
+@@ -2034,7 +3015,7 @@
  			toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
  			if (c && active_constraint->surface == seat->pointer_state.focused_surface) {
  				sx = cursor->x - c->geom.x - c->bw;
@@ -1356,12 +1906,40 @@ diff -ruN a/dwl.c b/dwl.c
  				if (wlr_region_confine(&active_constraint->region, sx, sy,
  						sx + dx, sy + dy, &sx_confined, &sy_confined)) {
  					dx = sx_confined - sx;
-@@ -2074,8 +2999,35 @@
+@@ -2058,24 +3039,53 @@
+ 	wlr_scene_node_set_position(&drag_icon->node, (int)round(cursor->x), (int)round(cursor->y));
+ 
+ 	/* If we are currently grabbing the mouse, handle and return */
+-	if (cursor_mode == CurMove) {
++	if (cursor_mode == CurMove && grabc) {
+ 		/* Move the grabbed client to the new position. */
+ 		nx = (int)round(cursor->x) - grabcx;
+ 		ny = (int)round(cursor->y) - grabcy;
+-		if (abs(selmon->w.x - nx) < (int)snap)
+-			nx = selmon->w.x;
+-		else if (abs((selmon->w.x + selmon->w.width) - (nx + grabc->geom.width)) < (int)snap)
+-			nx = selmon->w.x + selmon->w.width - grabc->geom.width;
+-		if (abs(selmon->w.y - ny) < (int)snap)
+-			ny = selmon->w.y;
+-		else if (abs((selmon->w.y + selmon->w.height) - (ny + grabc->geom.height)) < (int)snap)
+-			ny = selmon->w.y + selmon->w.height - grabc->geom.height;
++		if (selmon) {
++			if (abs(selmon->w.x - nx) < (int)snap)
++				nx = selmon->w.x;
++			else if (abs((selmon->w.x + selmon->w.width) - (nx + grabc->geom.width)) < (int)snap)
++				nx = selmon->w.x + selmon->w.width - grabc->geom.width;
++			if (abs(selmon->w.y - ny) < (int)snap)
++				ny = selmon->w.y;
++			else if (abs((selmon->w.y + selmon->w.height) - (ny + grabc->geom.height)) < (int)snap)
++				ny = selmon->w.y + selmon->w.height - grabc->geom.height;
++		}
+ 		resize(grabc, (struct wlr_box){.x = nx, .y = ny,
  			.width = grabc->geom.width, .height = grabc->geom.height}, 1);
  		return;
- 	} else if (cursor_mode == CurResize) {
+-	} else if (cursor_mode == CurResize) {
 -		resize(grabc, (struct wlr_box){.x = grabc->geom.x, .y = grabc->geom.y,
 -			.width = (int)round(cursor->x) - grabc->geom.x, .height = (int)round(cursor->y) - grabc->geom.y}, 1);
++	} else if (cursor_mode == CurResize && grabc) {
 +		int rdx = (int)round(cursor->x) - grabcx;
 +		int rdy = (int)round(cursor->y) - grabcy;
 +		struct wlr_box min = {0}, max = {0}, geo = grabc_geom;
@@ -1394,7 +1972,7 @@ diff -ruN a/dwl.c b/dwl.c
  		return;
  	}
  
-@@ -2121,12 +3073,19 @@
+@@ -2121,12 +3131,19 @@
  		wlr_cursor_set_xcursor(cursor, cursor_mgr, "all-scroll");
  		break;
  	case CurResize:
@@ -1420,7 +1998,7 @@ diff -ruN a/dwl.c b/dwl.c
  		break;
  	}
  }
-@@ -2226,7 +3185,8 @@
+@@ -2226,10 +3243,11 @@
  {
  	struct timespec now;
  
@@ -1429,14 +2007,18 @@ diff -ruN a/dwl.c b/dwl.c
 +			(!surface && c && c != focused_client)) && sloppyfocus && time) {
  		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
  			focusclient(c, 0);
- 		} else if (l && l->layer_surface->current.keyboard_interactive) {
-@@ -2257,38 +3217,9 @@
+-		} else if (l && l->layer_surface->current.keyboard_interactive) {
++		} else if (!locked && l && l->layer_surface->current.keyboard_interactive) {
+ 			focusclient(NULL, 0);
+ 			client_notify_enter(l->layer_surface->surface, wlr_seat_get_keyboard(seat));
+ 		}
+@@ -2257,38 +3275,9 @@
  printstatus(void)
  {
  	Monitor *m = NULL;
 -	Client *c;
 -	uint32_t occ, urg, sel;
--
+ 
 -	wl_list_for_each(m, &mons, link) {
 -		occ = urg = 0;
 -		wl_list_for_each(c, &clients, link) {
@@ -1459,7 +2041,7 @@ diff -ruN a/dwl.c b/dwl.c
 -			printf("%s floating \n", m->wlr_output->name);
 -			sel = 0;
 -		}
- 
+-
 -		printf("%s selmon %u\n", m->wlr_output->name, m == selmon);
 -		printf("%s tags %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32"\n",
 -			m->wlr_output->name, occ, m->tagset[m->seltags], sel, urg);
@@ -1471,7 +2053,16 @@ diff -ruN a/dwl.c b/dwl.c
  }
  
  void
-@@ -2361,11 +3292,130 @@
+@@ -2298,7 +3287,7 @@
+ 	struct wlr_output_state state = {0};
+ 	Monitor *m = event->output->data;
+ 
+-	if (!m)
++	if (!m || m->destroying)
+ 		return;
+ 
+ 	m->gamma_lut_changed = 1; /* Reapply gamma LUT when re-enabling the output */
+@@ -2361,11 +3350,130 @@
  	updatemons(NULL, NULL);
  }
  
@@ -1602,7 +2193,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	if (!c->mon || !client_surface(c)->mapped)
  		return;
-@@ -2376,9 +3426,17 @@
+@@ -2376,9 +3484,17 @@
  	c->geom = geo;
  	applybounds(c, bbox);
  
@@ -1622,7 +2213,7 @@ diff -ruN a/dwl.c b/dwl.c
  	wlr_scene_rect_set_size(c->border[0], c->geom.width, c->bw);
  	wlr_scene_rect_set_size(c->border[1], c->geom.width, c->bw);
  	wlr_scene_rect_set_size(c->border[2], c->bw, c->geom.height - 2 * c->bw);
-@@ -2387,7 +3445,8 @@
+@@ -2387,7 +3503,8 @@
  	wlr_scene_node_set_position(&c->border[2]->node, 0, c->bw);
  	wlr_scene_node_set_position(&c->border[3]->node, c->geom.width - c->bw, c->bw);
  
@@ -1632,7 +2223,7 @@ diff -ruN a/dwl.c b/dwl.c
  	client_get_clip(c, &clip);
  	wlr_scene_subsurface_tree_set_clip(&c->scene_surface->node, &clip);
  }
-@@ -2406,7 +3465,8 @@
+@@ -2406,7 +3523,8 @@
  	if (!wlr_backend_start(backend))
  		die("startup: backend_start");
  
@@ -1642,7 +2233,7 @@ diff -ruN a/dwl.c b/dwl.c
  	if (startup_cmd) {
  		int piperw[2];
  		if (pipe(piperw) < 0)
-@@ -2490,15 +3550,63 @@
+@@ -2490,15 +3608,63 @@
  void
  setfloating(Client *c, int floating)
  {
@@ -1707,7 +2298,7 @@ diff -ruN a/dwl.c b/dwl.c
  	printstatus();
  }
  
-@@ -2528,13 +3636,22 @@
+@@ -2528,13 +3694,22 @@
  void
  setlayout(const Arg *arg)
  {
@@ -1732,7 +2323,7 @@ diff -ruN a/dwl.c b/dwl.c
  	arrange(selmon);
  	printstatus();
  }
-@@ -2550,7 +3667,7 @@
+@@ -2550,7 +3725,7 @@
  	f = arg->f < 1.0f ? arg->f + selmon->mfact : arg->f - 1.0f;
  	if (f < 0.1 || f > 0.9)
  		return;
@@ -1741,7 +2332,7 @@ diff -ruN a/dwl.c b/dwl.c
  	arrange(selmon);
  }
  
-@@ -2568,9 +3685,27 @@
+@@ -2568,9 +3743,27 @@
  	if (oldmon)
  		arrange(oldmon);
  	if (m) {
@@ -1770,7 +2361,7 @@ diff -ruN a/dwl.c b/dwl.c
  		setfullscreen(c, c->isfullscreen); /* This will call arrange(c->mon) */
  		setfloating(c, c->isfloating);
  	}
-@@ -2714,6 +3849,11 @@
+@@ -2714,6 +3907,11 @@
  	 */
  	wl_list_init(&clients);
  	wl_list_init(&fstack);
@@ -1782,7 +2373,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	xdg_shell = wlr_xdg_shell_create(dpy, 6);
  	wl_signal_add(&xdg_shell->events.new_toplevel, &new_xdg_toplevel);
-@@ -2762,8 +3902,12 @@
+@@ -2762,8 +3960,12 @@
  	 * Xcursor themes to source cursor images from and makes sure that cursor
  	 * images are available at all scale factors on the screen (necessary for
  	 * HiDPI support). Scaled cursors will be loaded with each output. */
@@ -1797,7 +2388,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	/*
  	 * wlr_cursor *only* displays an image on screen. It does not move around
-@@ -2816,6 +3960,10 @@
+@@ -2816,6 +4018,10 @@
  	text_input_manager = wlr_text_input_manager_v3_create(dpy);
  	input_method_relay = input_method_relay_create();
  
@@ -1808,7 +2399,7 @@ diff -ruN a/dwl.c b/dwl.c
  	/* Make sure XWayland clients don't connect to the parent X server,
  	 * e.g when running in the x11 backend or the wayland backend and the
  	 * compositor has Xwayland support */
-@@ -2882,8 +4030,12 @@
+@@ -2882,8 +4088,12 @@
  void
  tile(Monitor *m)
  {
@@ -1823,7 +2414,7 @@ diff -ruN a/dwl.c b/dwl.c
  	Client *c;
  
  	wl_list_for_each(c, &clients, link)
-@@ -2892,28 +4044,58 @@
+@@ -2892,28 +4102,60 @@
  	if (n == 0)
  		return;
  
@@ -1885,6 +2476,8 @@ diff -ruN a/dwl.c b/dwl.c
  void
 +togglebar(const Arg *arg) {
 +	DwlIpcOutput *ipc_output;
++	if (!selmon)
++		return;
 +	wl_list_for_each(ipc_output, &selmon->dwl_ipc_outputs, link)
 +		zdwl_ipc_output_v2_send_toggle_visibility(ipc_output->resource);
 +}
@@ -1893,7 +2486,7 @@ diff -ruN a/dwl.c b/dwl.c
  togglefloating(const Arg *arg)
  {
  	Client *sel = focustop(selmon);
-@@ -2930,6 +4112,78 @@
+@@ -2930,6 +4172,78 @@
  		setfullscreen(sel, !sel->isfullscreen);
  }
  
@@ -1972,7 +2565,7 @@ diff -ruN a/dwl.c b/dwl.c
  void
  toggletag(const Arg *arg)
  {
-@@ -2948,9 +4202,29 @@
+@@ -2948,9 +4262,29 @@
  toggleview(const Arg *arg)
  {
  	uint32_t newtagset;
@@ -2002,7 +2595,28 @@ diff -ruN a/dwl.c b/dwl.c
  	selmon->tagset[selmon->seltags] = newtagset;
  	focusclient(focustop(selmon), 1);
  	arrange(selmon);
-@@ -3136,6 +4410,7 @@
+@@ -2999,6 +4333,7 @@
+ 		}
+ 	} else {
+ 		wl_list_remove(&c->link);
++		split_remove_client(c);
+ 		setmon(c, NULL, 0);
+ 		wl_list_remove(&c->flink);
+ 	}
+@@ -3085,8 +4420,10 @@
+ 
+ 		if (m->lock_surface) {
+ 			struct wlr_scene_tree *scene_tree = m->lock_surface->surface->data;
+-			wlr_scene_node_set_position(&scene_tree->node, m->m.x, m->m.y);
+-			wlr_session_lock_surface_v1_configure(m->lock_surface, m->m.width, m->m.height);
++			if (scene_tree)
++				wlr_scene_node_set_position(&scene_tree->node, m->m.x, m->m.y);
++			if (m->m.width > 0 && m->m.height > 0)
++				wlr_session_lock_surface_v1_configure(m->lock_surface, m->m.width, m->m.height);
+ 		}
+ 
+ 		/* Calculate the effective monitor geometry to use for clients */
+@@ -3136,6 +4473,7 @@
  updatetitle(struct wl_listener *listener, void *data)
  {
  	Client *c = wl_container_of(listener, c, set_title);
@@ -2010,7 +2624,7 @@ diff -ruN a/dwl.c b/dwl.c
  	if (c == focustop(c->mon))
  		printstatus();
  
-@@ -3161,18 +4436,42 @@
+@@ -3161,18 +4499,42 @@
  	c->isurgent = 1;
  	printstatus();
  
@@ -2055,7 +2669,7 @@ diff -ruN a/dwl.c b/dwl.c
  	focusclient(focustop(selmon), 1);
  	arrange(selmon);
  	printstatus();
-@@ -3218,21 +4517,34 @@
+@@ -3218,21 +4580,34 @@
  		Client **pc, LayerSurface **pl, double *nx, double *ny)
  {
  	struct wlr_scene_node *node;
@@ -2095,7 +2709,7 @@ diff -ruN a/dwl.c b/dwl.c
  }
  
  void
-@@ -3268,6 +4580,13 @@
+@@ -3268,6 +4643,13 @@
  	arrange(selmon);
  }
  
@@ -2109,7 +2723,7 @@ diff -ruN a/dwl.c b/dwl.c
  #ifdef XWAYLAND
  void
  activatex11(struct wl_listener *listener, void *data)
-@@ -3302,7 +4621,7 @@
+@@ -3302,7 +4684,7 @@
  	if ((c->isfloating && c != grabc) || !c->mon->lt[c->mon->sellt]->arrange) {
  		resize(c, (struct wlr_box){.x = event->x - c->bw,
  				.y = event->y - c->bw, .width = event->width + c->bw * 2,
@@ -2120,7 +2734,7 @@ diff -ruN a/dwl.c b/dwl.c
  	}
 diff -ruN a/Makefile b/Makefile
 --- a/Makefile	2026-09-20 12:59:13.000000000 +0300
-+++ b/Makefile	2026-11-29 02:58:31.474556631 +0300
++++ b/Makefile	2026-11-29 14:13:04.847669643 +0300
 @@ -12,7 +12,7 @@
  	-Wfloat-conversion
  
@@ -2142,7 +2756,7 @@ diff -ruN a/Makefile b/Makefile
  
  # wayland-scanner is a tool which generates C headers and rigging for Wayland
  # protocols, which are specified in XML. wlroots requires you to rig these up
-@@ -47,11 +48,17 @@
+@@ -47,16 +48,22 @@
  xdg-shell-protocol.h:
  	$(WAYLAND_SCANNER) server-header \
  		$(WAYLAND_PROTOCOLS)/stable/xdg-shell/xdg-shell.xml $@
@@ -2161,9 +2775,15 @@ diff -ruN a/Makefile b/Makefile
  
  dist: clean
  	mkdir -p dwl-$(VERSION)
+ 	cp -R LICENSE* Makefile CHANGELOG.md README.md client.h config.def.h \
+-		config.mk protocols dwl.1 dwl.c ime.h util.h dwl.desktop \
++		config.mk protocols dwl.1 dwl.c ime.h simple_scratchpad.h util.h dwl.desktop \
+ 		dwl-$(VERSION)
+ 	tar -caf dwl-$(VERSION).tar.gz dwl-$(VERSION)
+ 	rm -rf dwl-$(VERSION)
 diff -ruN a/protocols/dwl-ipc-unstable-v2.xml b/protocols/dwl-ipc-unstable-v2.xml
 --- a/protocols/dwl-ipc-unstable-v2.xml	1970-01-01 02:00:00.000000000 +0200
-+++ b/protocols/dwl-ipc-unstable-v2.xml	2026-11-29 02:58:31.475295588 +0300
++++ b/protocols/dwl-ipc-unstable-v2.xml	2026-11-29 14:12:34.425568522 +0300
 @@ -0,0 +1,191 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
@@ -2358,8 +2978,8 @@ diff -ruN a/protocols/dwl-ipc-unstable-v2.xml b/protocols/dwl-ipc-unstable-v2.xm
 +</protocol>
 diff -ruN a/simple_scratchpad.h b/simple_scratchpad.h
 --- a/simple_scratchpad.h	1970-01-01 02:00:00.000000000 +0200
-+++ b/simple_scratchpad.h	2026-11-29 02:58:31.475368975 +0300
-@@ -0,0 +1,89 @@
++++ b/simple_scratchpad.h	2026-11-30 10:42:58.563052883 +0300
+@@ -0,0 +1,92 @@
 +/* ************************************************************************** */
 +/*                                                 @@@            @@@@@@@@    */
 +/*                                                  @@@          @@@@@@@@@@   */
@@ -2403,6 +3023,9 @@ diff -ruN a/simple_scratchpad.h b/simple_scratchpad.h
 +{
 +	Client *c;
 +	Monitor *m = selmon;
++
++	if (!m)
++		return;
 +
 +	scratchpad_visible[scratchpad_sel] = !scratchpad_visible[scratchpad_sel];
 +	if (scratchpad_visible[scratchpad_sel]) {

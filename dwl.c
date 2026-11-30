@@ -252,6 +252,7 @@ struct Monitor {
 	int nmaster;
 	char ltsymbol[16];
 	int asleep;
+	int destroying;
 };
 
 typedef struct {
@@ -401,6 +402,7 @@ static void setsel(struct wl_listener *listener, void *data);
 static void setup(void);
 static void spawn(const Arg *arg);
 static void split_free_tree(SplitNode *n);
+static void split_remove_client(Client *c);
 static void splith(const Arg *arg);
 static void splitv(const Arg *arg);
 static void startdrag(struct wl_listener *listener, void *data);
@@ -643,7 +645,7 @@ arrange(Monitor *m)
 {
 	Client *c;
 
-	if (!m->wlr_output->enabled)
+	if (!m || m->destroying || !m->wlr_output->enabled)
 		return;
 
 	wl_list_for_each(c, &clients, link) {
@@ -710,7 +712,7 @@ arrangelayers(Monitor *m)
 		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP,
 	};
-	if (!m->wlr_output->enabled)
+	if (!m || m->destroying || !m->wlr_output->enabled)
 		return;
 
 	/* Arrange exclusive surfaces from top->bottom */
@@ -975,13 +977,15 @@ cleanupmon(struct wl_listener *listener, void *data)
 	if (m->lock_surface)
 		destroylocksurface(&m->destroy_lock_surface, NULL);
 	m->wlr_output->data = NULL;
+	m->destroying = 1;
 	wlr_output_layout_remove(output_layout, m->wlr_output);
 	wlr_scene_output_destroy(m->scene_output);
 
+	closemon(m);
 	for (i = 0; i <= TAGCOUNT; i++)
 		split_free_tree(m->pertag->trees[i]);
 	free(m->pertag);
-	closemon(m);
+	m->pertag = NULL;
 	wlr_scene_node_destroy(&m->fullscreen_bg->node);
 	free(m);
 }
@@ -1261,13 +1265,21 @@ createlocksurface(struct wl_listener *listener, void *data)
 {
 	SessionLock *lock = wl_container_of(listener, lock, new_surface);
 	struct wlr_session_lock_surface_v1 *lock_surface = data;
-	Monitor *m = lock_surface->output->data;
-	struct wlr_scene_tree *scene_tree = lock_surface->surface->data
+	Monitor *m = lock_surface->output ? lock_surface->output->data : NULL;
+	struct wlr_scene_tree *scene_tree;
+
+	if (!m || m->destroying)
+		return;
+	if (m->lock_surface)
+		wl_list_remove(&m->destroy_lock_surface.link);
+
+	scene_tree = lock_surface->surface->data
 			= wlr_scene_subsurface_tree_create(lock->scene, lock_surface->surface);
 	m->lock_surface = lock_surface;
 
 	wlr_scene_node_set_position(&scene_tree->node, m->m.x, m->m.y);
-	wlr_session_lock_surface_v1_configure(lock_surface, m->m.width, m->m.height);
+	if (m->m.width > 0 && m->m.height > 0)
+		wlr_session_lock_surface_v1_configure(lock_surface, m->m.width, m->m.height);
 
 	LISTEN(&lock_surface->events.destroy, &m->destroy_lock_surface, destroylocksurface);
 
@@ -1561,17 +1573,27 @@ void
 destroylocksurface(struct wl_listener *listener, void *data)
 {
 	Monitor *m = wl_container_of(listener, m, destroy_lock_surface);
-	struct wlr_session_lock_surface_v1 *surface, *lock_surface = m->lock_surface;
+	struct wlr_session_lock_surface_v1 *surface, *next = NULL;
+	struct wlr_session_lock_surface_v1 *lock_surface = m->lock_surface;
 
 	m->lock_surface = NULL;
 	wl_list_remove(&m->destroy_lock_surface.link);
 
-	if (lock_surface->surface != seat->keyboard_state.focused_surface)
+	if (!lock_surface || lock_surface->surface != seat->keyboard_state.focused_surface)
 		return;
 
-	if (locked && cur_lock && !wl_list_empty(&cur_lock->surfaces)) {
-		surface = wl_container_of(cur_lock->surfaces.next, surface, link);
-		client_notify_enter(surface->surface, wlr_seat_get_keyboard(seat));
+	if (locked && cur_lock) {
+		wl_list_for_each(surface, &cur_lock->surfaces, link) {
+			Monitor *sm = surface->output ? surface->output->data : NULL;
+			if (surface != lock_surface && sm && !sm->destroying) {
+				next = surface;
+				break;
+			}
+		}
+		if (next)
+			client_notify_enter(next->surface, wlr_seat_get_keyboard(seat));
+		else
+			wlr_seat_keyboard_clear_focus(seat);
 	} else if (!locked) {
 		focusclient(focustop(selmon), 1);
 	} else {
@@ -1600,6 +1622,7 @@ destroynotify(struct wl_listener *listener, void *data)
 		}
 	}
 scratchpad_destroy_done:;
+	split_remove_client(c);
 #ifdef XWAYLAND
 	if (c->type != XDGShell) {
 		wl_list_remove(&c->activate.link);
@@ -1660,7 +1683,7 @@ Monitor *
 dirtomon(enum wlr_direction dir)
 {
 	struct wlr_output *next;
-	if (!wlr_output_layout_get(output_layout, selmon->wlr_output))
+	if (!selmon || !wlr_output_layout_get(output_layout, selmon->wlr_output))
 		return selmon;
 	if ((next = wlr_output_layout_adjacent_output(output_layout,
 			dir, selmon->wlr_output, selmon->m.x, selmon->m.y)))
@@ -1699,10 +1722,15 @@ void
 dwl_ipc_manager_get_output(struct wl_client *client, struct wl_resource *resource, uint32_t id, struct wl_resource *output)
 {
 	DwlIpcOutput *ipc_output;
-	Monitor *monitor = wlr_output_from_resource(output)->data;
+	struct wlr_output *wlr_output = wlr_output_from_resource(output);
+	Monitor *monitor = wlr_output ? wlr_output->data : NULL;
 	struct wl_resource *output_resource = wl_resource_create(client, &zdwl_ipc_output_v2_interface, wl_resource_get_version(resource), id);
 	if (!output_resource)
 		return;
+	if (!monitor || monitor->destroying) {
+		wl_resource_set_implementation(output_resource, &dwl_output_implementation, NULL, NULL);
+		return;
+	}
 
 	ipc_output = ecalloc(1, sizeof(*ipc_output));
 	ipc_output->resource = output_resource;
@@ -2440,19 +2468,22 @@ split_find_client(SplitNode *n, Client *c)
 }
 
 static SplitNode *
-split_prune_node(SplitNode *n, Monitor *m)
+split_filter_node(SplitNode *n, Monitor *m, Client *remove_c)
 {
 	SplitNode *keep;
 	if (!n)
 		return NULL;
 	if (n->client) {
-		if (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen)
+		int keep_leaf = remove_c
+			? (n->client != remove_c)
+			: (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen);
+		if (keep_leaf)
 			return n;
 		free(n);
 		return NULL;
 	}
-	n->left = split_prune_node(n->left, m);
-	n->right = split_prune_node(n->right, m);
+	n->left = split_filter_node(n->left, m, remove_c);
+	n->right = split_filter_node(n->right, m, remove_c);
 	if (!n->left && !n->right) {
 		free(n);
 		return NULL;
@@ -2477,9 +2508,27 @@ split_prune_node(SplitNode *n, Monitor *m)
 static void
 split_prune(SplitNode **root, Monitor *m)
 {
-	*root = split_prune_node(*root, m);
+	*root = split_filter_node(*root, m, NULL);
 	if (*root)
 		(*root)->parent = NULL;
+}
+
+static void
+split_remove_client(Client *c)
+{
+	Monitor *m;
+	int i;
+	if (!c)
+		return;
+	wl_list_for_each(m, &mons, link) {
+		if (!m->pertag)
+			continue;
+		for (i = 0; i <= TAGCOUNT; i++) {
+			m->pertag->trees[i] = split_filter_node(m->pertag->trees[i], NULL, c);
+			if (m->pertag->trees[i])
+				m->pertag->trees[i]->parent = NULL;
+		}
+	}
 }
 
 static void
@@ -2605,10 +2654,17 @@ split_arrange_node(SplitNode *n, struct wlr_box box)
 void
 swaysplit(Monitor *m)
 {
-	SplitNode **root = &m->pertag->trees[m->pertag->curtag];
+	SplitNode **root;
 	Client *c;
-	struct wlr_box area = m->w;
-	int oh = (int)gappoh, ov = (int)gappov;
+	struct wlr_box area;
+	int oh, ov;
+
+	if (!m || !m->pertag)
+		return;
+	root = &m->pertag->trees[m->pertag->curtag];
+	area = m->w;
+	oh = (int)gappoh;
+	ov = (int)gappov;
 
 	if (area.width > 2 * oh && area.height > 2 * ov) {
 		area.x += oh;
@@ -2983,22 +3039,24 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 	wlr_scene_node_set_position(&drag_icon->node, (int)round(cursor->x), (int)round(cursor->y));
 
 	/* If we are currently grabbing the mouse, handle and return */
-	if (cursor_mode == CurMove) {
+	if (cursor_mode == CurMove && grabc) {
 		/* Move the grabbed client to the new position. */
 		nx = (int)round(cursor->x) - grabcx;
 		ny = (int)round(cursor->y) - grabcy;
-		if (abs(selmon->w.x - nx) < (int)snap)
-			nx = selmon->w.x;
-		else if (abs((selmon->w.x + selmon->w.width) - (nx + grabc->geom.width)) < (int)snap)
-			nx = selmon->w.x + selmon->w.width - grabc->geom.width;
-		if (abs(selmon->w.y - ny) < (int)snap)
-			ny = selmon->w.y;
-		else if (abs((selmon->w.y + selmon->w.height) - (ny + grabc->geom.height)) < (int)snap)
-			ny = selmon->w.y + selmon->w.height - grabc->geom.height;
+		if (selmon) {
+			if (abs(selmon->w.x - nx) < (int)snap)
+				nx = selmon->w.x;
+			else if (abs((selmon->w.x + selmon->w.width) - (nx + grabc->geom.width)) < (int)snap)
+				nx = selmon->w.x + selmon->w.width - grabc->geom.width;
+			if (abs(selmon->w.y - ny) < (int)snap)
+				ny = selmon->w.y;
+			else if (abs((selmon->w.y + selmon->w.height) - (ny + grabc->geom.height)) < (int)snap)
+				ny = selmon->w.y + selmon->w.height - grabc->geom.height;
+		}
 		resize(grabc, (struct wlr_box){.x = nx, .y = ny,
 			.width = grabc->geom.width, .height = grabc->geom.height}, 1);
 		return;
-	} else if (cursor_mode == CurResize) {
+	} else if (cursor_mode == CurResize && grabc) {
 		int rdx = (int)round(cursor->x) - grabcx;
 		int rdy = (int)round(cursor->y) - grabcy;
 		struct wlr_box min = {0}, max = {0}, geo = grabc_geom;
@@ -3189,7 +3247,7 @@ pointerfocus(Client *c, LayerSurface *l, struct wlr_surface *surface, double sx,
 			(!surface && c && c != focused_client)) && sloppyfocus && time) {
 		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
 			focusclient(c, 0);
-		} else if (l && l->layer_surface->current.keyboard_interactive) {
+		} else if (!locked && l && l->layer_surface->current.keyboard_interactive) {
 			focusclient(NULL, 0);
 			client_notify_enter(l->layer_surface->surface, wlr_seat_get_keyboard(seat));
 		}
@@ -3229,7 +3287,7 @@ powermgrsetmode(struct wl_listener *listener, void *data)
 	struct wlr_output_state state = {0};
 	Monitor *m = event->output->data;
 
-	if (!m)
+	if (!m || m->destroying)
 		return;
 
 	m->gamma_lut_changed = 1; /* Reapply gamma LUT when re-enabling the output */
@@ -4091,6 +4149,8 @@ tile(Monitor *m)
 void
 togglebar(const Arg *arg) {
 	DwlIpcOutput *ipc_output;
+	if (!selmon)
+		return;
 	wl_list_for_each(ipc_output, &selmon->dwl_ipc_outputs, link)
 		zdwl_ipc_output_v2_send_toggle_visibility(ipc_output->resource);
 }
@@ -4273,6 +4333,7 @@ unmapnotify(struct wl_listener *listener, void *data)
 		}
 	} else {
 		wl_list_remove(&c->link);
+		split_remove_client(c);
 		setmon(c, NULL, 0);
 		wl_list_remove(&c->flink);
 	}
@@ -4359,8 +4420,10 @@ updatemons(struct wl_listener *listener, void *data)
 
 		if (m->lock_surface) {
 			struct wlr_scene_tree *scene_tree = m->lock_surface->surface->data;
-			wlr_scene_node_set_position(&scene_tree->node, m->m.x, m->m.y);
-			wlr_session_lock_surface_v1_configure(m->lock_surface, m->m.width, m->m.height);
+			if (scene_tree)
+				wlr_scene_node_set_position(&scene_tree->node, m->m.x, m->m.y);
+			if (m->m.width > 0 && m->m.height > 0)
+				wlr_session_lock_surface_v1_configure(m->lock_surface, m->m.width, m->m.height);
 		}
 
 		/* Calculate the effective monitor geometry to use for clients */
