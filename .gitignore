@@ -4,6 +4,11 @@ dwl
 *-protocol.h
 *-protocol.c
 *.tar.gz
+dwl-*/
+
+# Patch artifacts
+*.orig
+*.rej
 
 # Arch makepkg artifacts
 pkg/

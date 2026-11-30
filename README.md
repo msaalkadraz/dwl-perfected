@@ -71,6 +71,8 @@ mkdir -p ~/.config/waybar
 cp config/waybar/config-dwl config/waybar/style-dwl.css ~/.config/waybar/
 ```
 
+Note: `sudo make install` installs to `/usr/local` by default. If your display manager only scans `/usr/share/wayland-sessions`, use `sudo make PREFIX=/usr install` or copy `dwl.desktop` to `/usr/share/wayland-sessions/`.
+
 ## Customization
 
 Edit [`config.h`](config.h) and rebuild (`./install.sh --no-configs` or `make && sudo make install`):

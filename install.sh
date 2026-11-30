@@ -94,6 +94,11 @@ check_deps() {
 		for pkg in "${pkgs[@]}"; do
 			pkg-config --exists "$pkg" 2>/dev/null || missing_pkgs+=("$pkg")
 		done
+		if pkg-config --exists scenefx-0.5 2>/dev/null; then
+			echo "[info] scenefx-0.5 detected (blur & rounded corners support enabled)"
+		else
+			echo "[info] scenefx-0.5 not found (building with standard wlroots; opacity enabled, blur disabled)"
+		fi
 	fi
 
 	if [ ${#missing_tools[@]} -gt 0 ] || [ ${#missing_pkgs[@]} -gt 0 ]; then
@@ -155,6 +160,7 @@ if [ "$BUILD_AND_INSTALL" -eq 1 ]; then
 			exit 1
 		fi
 		echo "Setting XKB layout to '$LAYOUT' in config.h..."
+		[ -f "$SCRIPT_DIR/config.h" ] || cp "$SCRIPT_DIR/config.def.h" "$SCRIPT_DIR/config.h"
 		sed -i "s/\.layout = \"[^\"]*\"/\.layout = \"$LAYOUT\"/" "$SCRIPT_DIR/config.h"
 	fi
 
@@ -194,3 +200,6 @@ Done!
 - Custom wallpaper:        place ~/.config/dwl/wallpaper.jpg (or .png)
 - Customize dwl:           edit $SCRIPT_DIR/config.h and re-run ./install.sh --no-configs
 EOF
+if [[ ":$PATH:" != *":$PREFIX/bin:"* ]]; then
+	echo "Note: $PREFIX/bin is not in your current PATH. Add it to your shell profile."
+fi

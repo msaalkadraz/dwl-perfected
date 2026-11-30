@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            base-devel wlroots0.20 wayland wayland-protocols \
+            libxkbcommon libinput pango cairo libxcb xcb-util-wm \
+            git curl tar
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shell scripts syntax
+        run: |
+          bash -n install.sh
+          sh -n config/dwl/autostart.sh
+
+      - name: Build dwl and stage install
+        run: |
+          make clean
+          make -j"$(nproc)"
+          make DESTDIR=/tmp/stage PREFIX=/usr install
+          test -x /tmp/stage/usr/bin/dwl
+          test -f /tmp/stage/usr/share/man/man1/dwl.1
+          test -f /tmp/stage/usr/share/wayland-sessions/dwl.desktop
+
+      - name: Verify upstream patch parity
+        run: |
+          mkdir -p /tmp/patch-check
+          curl -fsSL -o /tmp/patch-check/dwl-v0.9.tar.gz \
+            https://codeberg.org/dwl/dwl/releases/download/v0.9/dwl-v0.9.tar.gz
+          tar -xf /tmp/patch-check/dwl-v0.9.tar.gz -C /tmp/patch-check
+          cd /tmp/patch-check/dwl-v0.9
+          rm -f protocols/dwl-ipc-unstable-v2.xml simple_scratchpad.h
+          patch -p1 -i "$GITHUB_WORKSPACE/patches/dwl-0.9-sway-compat.patch"
+          diff -u dwl.c "$GITHUB_WORKSPACE/dwl.c"
+          diff -u client.h "$GITHUB_WORKSPACE/client.h"
+          diff -u config.def.h "$GITHUB_WORKSPACE/config.def.h"
+          diff -u config.mk "$GITHUB_WORKSPACE/config.mk"
+          diff -u Makefile "$GITHUB_WORKSPACE/Makefile"
+          diff -u simple_scratchpad.h "$GITHUB_WORKSPACE/simple_scratchpad.h"
+          diff -u protocols/dwl-ipc-unstable-v2.xml "$GITHUB_WORKSPACE/protocols/dwl-ipc-unstable-v2.xml"
