@@ -342,8 +342,27 @@ static inline void
 client_set_border_color(Client *c, const float color[static 4])
 {
 	int i;
+	float col[4];
+	float a = 1.0f;
+
+	if (!c || !c->border[0])
+		return;
+
+	if (c->isfullscreen && !OPACITY_ON_FULLSCREEN)
+		a = fullscreen_opacity;
+	else if (OPACITY_ON_BORDER)
+		a = (c->custom_opacity > 0.0f) ? c->custom_opacity : border_opacity;
+
+	if (a < 0.0f)
+		a = 0.0f;
+	else if (a > 1.0f)
+		a = 1.0f;
+
 	for (i = 0; i < 4; i++)
-		wlr_scene_rect_set_color(c->border[i], color);
+		col[i] = color[i] * a;
+
+	for (i = 0; i < 4; i++)
+		wlr_scene_rect_set_color(c->border[i], col);
 }
 
 static inline void

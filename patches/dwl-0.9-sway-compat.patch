@@ -1,7 +1,37 @@
-diff -ruN a/config.def.h b/config.def.h
---- a/config.def.h	2026-09-20 12:59:13.000000000 +0300
-+++ b/config.def.h	2026-11-29 14:13:47.156529486 +0300
-@@ -1,60 +1,120 @@
+--- a/client.h	2026-11-30 10:59:59.000000000 +0300
++++ b/client.h	2026-11-30 15:00:28.030824435 +0300
+@@ -342,8 +342,27 @@
+ client_set_border_color(Client *c, const float color[static 4])
+ {
+ 	int i;
++	float col[4];
++	float a = 1.0f;
++
++	if (!c || !c->border[0])
++		return;
++
++	if (c->isfullscreen && !OPACITY_ON_FULLSCREEN)
++		a = fullscreen_opacity;
++	else if (OPACITY_ON_BORDER)
++		a = (c->custom_opacity > 0.0f) ? c->custom_opacity : border_opacity;
++
++	if (a < 0.0f)
++		a = 0.0f;
++	else if (a > 1.0f)
++		a = 1.0f;
++
++	for (i = 0; i < 4; i++)
++		col[i] = color[i] * a;
++
+ 	for (i = 0; i < 4; i++)
+-		wlr_scene_rect_set_color(c->border[i], color);
++		wlr_scene_rect_set_color(c->border[i], col);
+ }
+ 
+ static inline void
+--- a/config.def.h	2026-11-30 14:59:56.811266677 +0300
++++ b/config.def.h	2026-11-30 15:00:28.030847354 +0300
+@@ -1,60 +1,157 @@
 -/* Taken from https://github.com/djpohly/dwl/issues/466 */
 +/* dwl 0.9 configuration (Sway-compatible patchset)
 + * Patches included:
@@ -37,6 +67,42 @@ diff -ruN a/config.def.h b/config.def.h
 +static const float focuscolor[]            = COLOR(0x000000ff); /* focused border #000000 (use 0xff14ffff for magenta border) */
 +static const float urgentcolor[]           = COLOR(0xdb3279ff); /* urgent border #DB3279 */
 +static const float fullscreen_bg[]         = {0.0f, 0.0f, 0.0f, 1.0f};
++
++/* Opacity & Blur (0.0f = transparent, 1.0f = opaque)
++ * Use the #define switches (1 = enabled, 0 = disabled) and numbers below to manage
++ * every opacity and blur rate. Background blur & rounded corners use scenefx-0.5
++ * (auto-detected at build time; opacity works everywhere with standard wlroots).
++ */
++#define OPACITY_ON_TITLEBAR     1       /* 1 = apply titlebar_opacity to titlebars, 0 = opaque */
++#define OPACITY_ON_BORDER       1       /* 1 = apply border_opacity to borders, 0 = opaque */
++#define OPACITY_ON_FULLSCREEN   0       /* 0 = use fullscreen_opacity in fullscreen, 1 = keep window opacity */
++#define OPACITY_ON_UNMANAGED    0       /* 1 = apply unmanaged_opacity to popups/tooltips, 0 = default */
++#define OPACITY_ON_LAYERS       0       /* 1 = apply layer_opacity to bars/launchers (not wallpaper), 0 = off */
++#define OPACITY_KEYBINDS        1       /* 1 = enable Super+o / Super+Shift+o / Super+Ctrl+o keys, 0 = off */
++#define OPACITY_STEP            0.05f   /* step for runtime opacity +/- keybindings */
++
++static const float default_opacity         = 0.7f;  /* focused/default window opacity (change this number) */
++static const float unfocused_opacity       = 0.7f;  /* unfocused window opacity */
++static const float fullscreen_opacity      = 1.0f;  /* fullscreen window opacity */
++static const float titlebar_opacity        = 0.7f;  /* window titlebar opacity */
++static const float border_opacity          = 0.7f;  /* window border opacity */
++static const float unmanaged_opacity       = 1.0f;  /* unmanaged X11 popup/menu opacity */
++static const float layer_opacity           = 1.0f;  /* layer-shell opacity (when OPACITY_ON_LAYERS = 1) */
++
++#define BLUR_ENABLE             0       /* 1 = enable background blur (requires scenefx-0.5), 0 = off */
++#define BLUR_XRAY               0       /* 1 = blur only bottom/wallpaper layer, 0 = blur stacked windows */
++#define BLUR_IGNORE_FULLSCREEN  1       /* 1 = disable blur behind fullscreen windows */
++#define BLUR_ON_LAYERS          0       /* 1 = enable blur behind layer-shell surfaces (waybar, wmenu, etc.) */
++
++static const int   blur_passes             = 3;     /* blur passes (higher = smoother, heavier GPU) */
++static const int   blur_radius             = 4;     /* blur radius in pixels */
++static const float blur_noise              = 0.02f; /* blur grain/noise (0.0f - 1.0f) */
++static const float blur_brightness         = 1.0f;  /* blur brightness (1.0f = normal) */
++static const float blur_contrast           = 1.0f;  /* blur contrast (1.0f = normal) */
++static const float blur_saturation         = 1.0f;  /* blur saturation (1.0f = normal) */
++static const float blur_strength           = 1.0f;  /* per-window blur strength (0.0f - 1.0f) */
++static const float blur_alpha              = 1.0f;  /* per-window blur alpha (0.0f - 1.0f) */
++static const int   corner_radius           = 0;     /* rounded corner radius in px (0 = square, scenefx-0.5) */
 +
 +/* Sway-style window titlebar (for 1080p scale 1, consider height 28 & "JetBrains Mono 14px") */
 +static const unsigned int titlebar_height  = 42;
@@ -105,13 +171,15 @@ diff -ruN a/config.def.h b/config.def.h
 +	NULL /* terminate */
 +};
 +
-+/* window rules */
++/* window rules (opacity <= 0.0f uses default/unfocused opacity; > 0.0f overrides per app) */
  static const Rule rules[] = {
- 	/* app_id             title       tags mask     isfloating   monitor */
+-	/* app_id             title       tags mask     isfloating   monitor */
 -	{ "Gimp_EXAMPLE",     NULL,       0,            1,           -1 }, /* Start on currently visible tags floating, not tiled */
 -	{ "firefox_EXAMPLE",  NULL,       1 << 8,       0,           -1 }, /* Start on ONLY tag "9" */
 -    /* default/example rule: can be changed but cannot be eliminated; at least one rule must exist */
-+	{ NULL,               NULL,       0,            0,           -1 },
++	/* app_id             title       tags mask     isfloating   monitor   opacity */
++	/* { "firefox",       NULL,       0,            0,           -1,       1.0f }, */
++	{ NULL,               NULL,       0,            0,           -1,       0.0f },
  };
  
  /* layout(s) */
@@ -152,7 +220,7 @@ diff -ruN a/config.def.h b/config.def.h
  };
  
  static const int repeat_rate = 25;
-@@ -68,43 +128,15 @@
+@@ -68,43 +165,15 @@
  static const int disable_while_typing = 1;
  static const int left_handed = 0;
  static const int middle_button_emulation = 0;
@@ -198,7 +266,7 @@ diff -ruN a/config.def.h b/config.def.h
  
  #define TAGKEYS(KEY,TAG) \
  	{ MODKEY,                    KEY,            view,            {.ui = 1 << TAG} }, \
-@@ -112,59 +144,171 @@
+@@ -112,59 +181,177 @@
  	{ MODKEY|WLR_MODIFIER_SHIFT, KEY,            tag,             {.ui = 1 << TAG} }, \
  	{ MODKEY|WLR_MODIFIER_CTRL|WLR_MODIFIER_SHIFT,KEY,toggletag,  {.ui = 1 << TAG} }
  
@@ -328,6 +396,12 @@ diff -ruN a/config.def.h b/config.def.h
 +	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_space,             togglefloating,   {0} },
 +	{ MODKEY,                                 XKB_KEY_f,                 togglefullscreen, {0} },
 +	{ MODKEY,                                 XKB_KEY_Tab,               view,             {0} },
++#if OPACITY_KEYBINDS
++	/* Per-window runtime opacity controls */
++	{ MODKEY,                                 XKB_KEY_o,                 toggleopacity,    {0} },
++	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_o,                 changeopacity,    {.f = +OPACITY_STEP} },
++	{ MODKEY|WLR_MODIFIER_CTRL,               XKB_KEY_o,                 changeopacity,    {.f = -OPACITY_STEP} },
++#endif
 +
 +	/* Multi-monitor navigation */
 +	{ MODKEY,                                 XKB_KEY_comma,             focusmon,         {.i = WLR_DIRECTION_LEFT} },
@@ -414,7 +488,7 @@ diff -ruN a/config.def.h b/config.def.h
  static const Button buttons[] = {
  	{ MODKEY, BTN_LEFT,   moveresize,     {.ui = CurMove} },
  	{ MODKEY, BTN_MIDDLE, togglefloating, {0} },
-@@ -172,6 +316,5 @@
+@@ -172,6 +359,5 @@
  };
  
  static const Axis axes[] = {
@@ -422,16 +496,15 @@ diff -ruN a/config.def.h b/config.def.h
 -	{ MODKEY, AxisDown, spawn, SHCMD("volume-down_EXAMPLE") },
 +	{ 0, 0, NULL, {0} },
  };
-diff -ruN a/config.mk b/config.mk
---- a/config.mk	2026-09-20 12:59:13.000000000 +0300
-+++ b/config.mk	2026-11-29 14:13:05.468668796 +0300
+--- a/config.mk	2026-11-30 14:59:56.811377683 +0300
++++ b/config.mk	2026-11-30 15:00:28.030863915 +0300
 @@ -1,4 +1,4 @@
 -_VERSION = 0.9-dev
 +_VERSION = 0.9-sway-compat
  VERSION  = `git describe --tags --dirty 2>/dev/null || echo $(_VERSION)`
  
  PKG_CONFIG = pkg-config
-@@ -27,8 +27,8 @@
+@@ -27,8 +27,14 @@
  XWAYLAND =
  XLIBS =
  # Uncomment to build XWayland support
@@ -439,12 +512,17 @@ diff -ruN a/config.mk b/config.mk
 -#XLIBS = xcb xcb-icccm
 +XWAYLAND = -DXWAYLAND
 +XLIBS = xcb xcb-icccm
++
++# Optional SceneFX support (enables background blur and rounded corners)
++# Automatically enabled when scenefx-0.5 is installed; comment out to disable.
++SCENEFX_CPPFLAGS = `$(PKG_CONFIG) --exists scenefx-0.5 && echo -DSCENEFX || true`
++SCENEFX_CFLAGS   = `$(PKG_CONFIG) --exists scenefx-0.5 && $(PKG_CONFIG) --cflags scenefx-0.5 || true`
++SCENEFX_LIBS     = `$(PKG_CONFIG) --exists scenefx-0.5 && $(PKG_CONFIG) --libs scenefx-0.5 || true`
  
  # dwl itself only uses C99 features, but wlroots' headers use anonymous unions (C11).
  # To avoid warnings about them, we do not use -std=c99 and instead of using the
-diff -ruN a/dwl.c b/dwl.c
---- a/dwl.c	2026-09-20 12:59:13.000000000 +0300
-+++ b/dwl.c	2026-11-30 10:43:56.980299148 +0300
+--- a/dwl.c	2026-11-30 14:59:56.811577385 +0300
++++ b/dwl.c	2026-11-30 15:00:28.030890211 +0300
 @@ -1,20 +1,24 @@
  /*
   * See LICENSE file for copyright and license details.
@@ -470,7 +548,20 @@ diff -ruN a/dwl.c b/dwl.c
  #include <wlr/render/allocator.h>
  #include <wlr/render/swapchain.h>
  #include <wlr/render/wlr_renderer.h>
-@@ -76,6 +80,9 @@
+@@ -51,7 +55,12 @@
+ #include <wlr/types/wlr_primary_selection.h>
+ #include <wlr/types/wlr_primary_selection_v1.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
++#ifdef SCENEFX
++#include <scenefx/types/wlr_scene.h>
++#include <scenefx/render/fx_renderer/fx_renderer.h>
++#else
+ #include <wlr/types/wlr_scene.h>
++#endif
+ #include <wlr/types/wlr_screencopy_v1.h>
+ #include <wlr/types/wlr_seat.h>
+ #include <wlr/types/wlr_server_decoration.h>
+@@ -76,6 +85,9 @@
  #endif
  
  #include "xdg-shell-protocol.h"
@@ -480,7 +571,7 @@ diff -ruN a/dwl.c b/dwl.c
  #include "util.h"
  
  /* macros */
-@@ -113,6 +120,8 @@
+@@ -113,6 +125,8 @@
  	const Arg arg;
  } Button;
  
@@ -489,7 +580,7 @@ diff -ruN a/dwl.c b/dwl.c
  typedef struct Monitor Monitor;
  typedef struct {
  	/* Must keep this field first */
-@@ -121,6 +130,7 @@
+@@ -121,6 +135,7 @@
  	Monitor *mon;
  	struct wlr_scene_tree *scene;
  	struct wlr_scene_rect *border[4]; /* top, bottom, left, right */
@@ -497,15 +588,20 @@ diff -ruN a/dwl.c b/dwl.c
  	struct wlr_scene_tree *scene_surface;
  	struct wl_list link;
  	struct wl_list flink;
-@@ -158,10 +168,20 @@
+@@ -158,10 +173,25 @@
  #endif
  	unsigned int bw;
  	uint32_t tags;
 -	int isfloating, isurgent, isfullscreen;
 +	struct wlr_box floatgeom;
++	float opacity;
++	float custom_opacity;
 +	int isfloating, isurgent, isfullscreen, isfocused, has_floatgeom;
 +	char *rendered_title;
 +	int rendered_w, rendered_focus, rendered_urgent;
++#ifdef SCENEFX
++	struct wlr_scene_blur *blur;
++#endif
 +	struct wl_list link_temp;
  } Client;
  
@@ -519,7 +615,7 @@ diff -ruN a/dwl.c b/dwl.c
  	uint32_t mod;
  	xkb_keysym_t keysym;
  	void (*func)(const Arg *);
-@@ -169,6 +189,11 @@
+@@ -169,6 +199,11 @@
  } Key;
  
  typedef struct {
@@ -531,7 +627,17 @@ diff -ruN a/dwl.c b/dwl.c
  	struct wlr_keyboard_group *wlr_group;
  	struct wlr_keyboard *virtual_keyboard;
  
-@@ -205,6 +230,7 @@
+@@ -189,6 +224,9 @@
+ 	struct wlr_scene_tree *scene;
+ 	struct wlr_scene_tree *popups;
+ 	struct wlr_scene_layer_surface_v1 *scene_layer;
++#ifdef SCENEFX
++	struct wlr_scene_blur *blur;
++#endif
+ 	struct wl_list link;
+ 	int mapped;
+ 	struct wlr_layer_surface_v1 *layer_surface;
+@@ -205,6 +243,7 @@
  
  struct Monitor {
  	struct wl_list link;
@@ -539,7 +645,7 @@ diff -ruN a/dwl.c b/dwl.c
  	struct wlr_output *wlr_output;
  	struct wlr_scene_output *scene_output;
  	struct wlr_scene_rect *fullscreen_bg; /* See createmon() for info */
-@@ -217,6 +243,7 @@
+@@ -217,6 +256,7 @@
  	struct wlr_box w; /* window area, layout-relative */
  	struct wl_list layers[4]; /* LayerSurface.link */
  	const Layout *lt[2];
@@ -547,7 +653,7 @@ diff -ruN a/dwl.c b/dwl.c
  	unsigned int seltags;
  	unsigned int sellt;
  	uint32_t tagset[2];
-@@ -225,6 +252,7 @@
+@@ -225,6 +265,7 @@
  	int nmaster;
  	char ltsymbol[16];
  	int asleep;
@@ -555,7 +661,15 @@ diff -ruN a/dwl.c b/dwl.c
  };
  
  typedef struct {
-@@ -260,17 +288,20 @@
+@@ -248,6 +289,7 @@
+ 	uint32_t tags;
+ 	int isfloating;
+ 	int monitor;
++	float opacity;
+ } Rule;
+ 
+ typedef struct {
+@@ -260,17 +302,26 @@
  } SessionLock;
  
  /* function declarations */
@@ -570,13 +684,19 @@ diff -ruN a/dwl.c b/dwl.c
  static void axisnotify(struct wl_listener *listener, void *data);
  static void buttonpress(struct wl_listener *listener, void *data);
  static void capturerequest(struct wl_listener *listener, void *data);
++static void changeopacity(const Arg *arg);
  static void chvt(const Arg *arg);
  static void checkidleinhibitor(struct wlr_surface *exclude);
++static float clampf_unit(float v);
++static void client_apply_fx(Client *c);
++static float client_target_opacity(Client *c);
 +static void client_update_titlebar(Client *c);
++static void layer_apply_fx(LayerSurface *l);
++static void toggleopacity(const Arg *arg);
  static void cleanup(void);
  static void cleanupmon(struct wl_listener *listener, void *data);
  static void cleanuplisteners(void);
-@@ -303,7 +334,20 @@
+@@ -303,7 +354,20 @@
  static void destroysessionlock(struct wl_listener *listener, void *data);
  static void destroykeyboardgroup(struct wl_listener *listener, void *data);
  static Monitor *dirtomon(enum wlr_direction dir);
@@ -597,7 +717,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void focusmon(const Arg *arg);
  static void focusstack(const Arg *arg);
  static Client *focustop(Monitor *m);
-@@ -313,6 +357,8 @@
+@@ -313,6 +377,8 @@
  static void incnmaster(const Arg *arg);
  static void inputdevice(struct wl_listener *listener, void *data);
  static const Key *keybinding(uint32_t mods, xkb_keysym_t sym);
@@ -606,7 +726,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void keypress(struct wl_listener *listener, void *data);
  static void keypressmod(struct wl_listener *listener, void *data);
  static int keyrepeat(void *data);
-@@ -321,6 +367,8 @@
+@@ -321,6 +387,8 @@
  static void mapnotify(struct wl_listener *listener, void *data);
  static void maximizenotify(struct wl_listener *listener, void *data);
  static void monocle(Monitor *m);
@@ -615,7 +735,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void motionabsolute(struct wl_listener *listener, void *data);
  static void motionnotify(uint32_t time, struct wlr_input_device *device, double sx,
  		double sy, double sx_unaccel, double sy_unaccel);
-@@ -335,6 +383,7 @@
+@@ -335,6 +403,7 @@
  static void powermgrsetmode(struct wl_listener *listener, void *data);
  static void quit(const Arg *arg);
  static void rendermon(struct wl_listener *listener, void *data);
@@ -623,7 +743,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void requestdecorationmode(struct wl_listener *listener, void *data);
  static void requeststartdrag(struct wl_listener *listener, void *data);
  static void requestmonstate(struct wl_listener *listener, void *data);
-@@ -348,15 +397,25 @@
+@@ -348,15 +417,25 @@
  static void setmfact(const Arg *arg);
  static void setmon(Client *c, Monitor *m, uint32_t newtags);
  static void setpsel(struct wl_listener *listener, void *data);
@@ -649,7 +769,7 @@ diff -ruN a/dwl.c b/dwl.c
  static void toggletag(const Arg *arg);
  static void toggleview(const Arg *arg);
  static void unlocksession(struct wl_listener *listener, void *data);
-@@ -372,9 +431,12 @@
+@@ -372,9 +451,12 @@
  static void xytonode(double x, double y, struct wlr_surface **psurface,
  		Client **pc, LayerSurface **pl, double *nx, double *ny);
  static void zoom(const Arg *arg);
@@ -662,7 +782,7 @@ diff -ruN a/dwl.c b/dwl.c
  static int locked;
  static void *exclusive_focus;
  static Client *focused_client;
-@@ -424,11 +486,15 @@
+@@ -424,11 +506,15 @@
  static unsigned int cursor_mode;
  static Client *grabc;
  static int grabcx, grabcy; /* client-relative */
@@ -678,7 +798,7 @@ diff -ruN a/dwl.c b/dwl.c
  static int consumed[KEY_MAX + 1];
  
  /* global event handlers */
-@@ -462,6 +528,9 @@
+@@ -462,6 +548,9 @@
  static struct wl_listener new_session_lock = {.notify = locksession};
  static struct wl_listener new_foreign_toplevel_capture_request = {.notify = capturerequest};
  
@@ -688,7 +808,7 @@ diff -ruN a/dwl.c b/dwl.c
  #ifdef XWAYLAND
  static void activatex11(struct wl_listener *listener, void *data);
  static void associatex11(struct wl_listener *listener, void *data);
-@@ -484,25 +553,51 @@
+@@ -484,25 +573,243 @@
  
  #include "ime.h"
  
@@ -717,6 +837,198 @@ diff -ruN a/dwl.c b/dwl.c
 +#include "simple_scratchpad.h"
 +
  /* function implementations */
++static float
++clampf_unit(float v)
++{
++	if (v < 0.0f)
++		return 0.0f;
++	if (v > 1.0f)
++		return 1.0f;
++	return v;
++}
++
++static void
++scene_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
++{
++	Client *c = data;
++#ifdef SCENEFX
++	int r;
++	struct fx_corner_radii radii;
++#endif
++
++	wlr_scene_buffer_set_opacity(buffer, c->opacity);
++#ifdef SCENEFX
++	if (corner_radius > 0) {
++		r = c->isfullscreen ? 0 : corner_radius;
++		radii = (titlebar_height > 0 && !c->isfullscreen)
++				? corner_radii_bottom(r)
++				: corner_radii_all(r);
++		wlr_scene_buffer_set_corner_radii(buffer, radii);
++	}
++#endif
++}
++
++static float
++client_target_opacity(Client *c)
++{
++	if (c->isfullscreen && !OPACITY_ON_FULLSCREEN)
++		return clampf_unit(fullscreen_opacity);
++	if (c->custom_opacity > 0.0f)
++		return clampf_unit(c->custom_opacity);
++	return clampf_unit(c->isfocused ? default_opacity : unfocused_opacity);
++}
++
++static void
++client_apply_fx(Client *c)
++{
++	float tb_op;
++#ifdef SCENEFX
++	int r;
++#if BLUR_ENABLE
++	int cw, ch, blur_on;
++#endif
++#endif
++
++	if (!c || !c->scene)
++		return;
++
++	if (client_is_unmanaged(c)) {
++#if OPACITY_ON_UNMANAGED
++		c->opacity = clampf_unit(unmanaged_opacity);
++		wlr_scene_node_for_each_buffer(&c->scene->node, scene_buffer_apply_fx_iter, c);
++#endif
++		return;
++	}
++
++	c->opacity = client_target_opacity(c);
++	if (c->scene_surface)
++		wlr_scene_node_for_each_buffer(&c->scene_surface->node, scene_buffer_apply_fx_iter, c);
++
++	if (c->titlebar) {
++		if (c->isfullscreen && !OPACITY_ON_FULLSCREEN)
++			tb_op = clampf_unit(fullscreen_opacity);
++		else if (!OPACITY_ON_TITLEBAR)
++			tb_op = 1.0f;
++		else if (c->custom_opacity > 0.0f)
++			tb_op = clampf_unit(c->custom_opacity);
++		else
++			tb_op = clampf_unit(titlebar_opacity);
++		wlr_scene_buffer_set_opacity(c->titlebar, tb_op);
++#ifdef SCENEFX
++		if (corner_radius > 0) {
++			r = c->isfullscreen ? 0 : corner_radius;
++			wlr_scene_buffer_set_corner_radii(c->titlebar, corner_radii_top(r));
++		}
++#endif
++	}
++
++#ifdef SCENEFX
++	r = c->isfullscreen ? 0 : corner_radius;
++	if (r > 0 && c->border[0]) {
++		wlr_scene_rect_set_corner_radii(c->border[0], corner_radii_top(r));
++		wlr_scene_rect_set_corner_radii(c->border[1], corner_radii_bottom(r));
++		wlr_scene_rect_set_corner_radii(c->border[2], corner_radii_none());
++		wlr_scene_rect_set_corner_radii(c->border[3], corner_radii_none());
++	}
++#if BLUR_ENABLE
++	if (c->blur) {
++		cw = MAX(0, (int)c->geom.width - 2 * (int)c->bw);
++		ch = MAX(0, (int)c->geom.height - 2 * (int)c->bw);
++		blur_on = cw > 0 && ch > 0 && !(c->isfullscreen && BLUR_IGNORE_FULLSCREEN);
++		wlr_scene_node_set_enabled(&c->blur->node, blur_on);
++		if (blur_on) {
++			wlr_scene_node_set_position(&c->blur->node, c->bw, c->bw);
++			wlr_scene_blur_set_size(c->blur, cw, ch);
++			wlr_scene_blur_set_corner_radius(c->blur, r);
++			wlr_scene_blur_set_should_only_blur_bottom_layer(c->blur, BLUR_XRAY != 0);
++			wlr_scene_blur_set_strength(c->blur, clampf_unit(blur_strength));
++			wlr_scene_blur_set_alpha(c->blur, clampf_unit(blur_alpha));
++		}
++	}
++#endif
++#endif
++}
++
++#if OPACITY_ON_LAYERS || (defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS)
++static void
++layer_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
++{
++#if OPACITY_ON_LAYERS
++	wlr_scene_buffer_set_opacity(buffer, clampf_unit(layer_opacity));
++#endif
++#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
++	if (corner_radius > 0)
++		wlr_scene_buffer_set_corner_radius(buffer, corner_radius);
++#endif
++}
++#endif
++
++static void
++layer_apply_fx(LayerSurface *l)
++{
++#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
++	int w, h, blur_on;
++#endif
++
++	if (!l || !l->scene || !l->layer_surface)
++		return;
++	if (l->layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND)
++		return;
++
++#if OPACITY_ON_LAYERS || (defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS)
++	wlr_scene_node_for_each_buffer(&l->scene->node, layer_buffer_apply_fx_iter, l);
++#endif
++
++#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
++	if (l->blur) {
++		w = l->layer_surface->surface->current.width;
++		h = l->layer_surface->surface->current.height;
++		blur_on = l->mapped && w > 0 && h > 0;
++		wlr_scene_node_set_enabled(&l->blur->node, blur_on);
++		if (blur_on) {
++			wlr_scene_node_set_position(&l->blur->node, 0, 0);
++			wlr_scene_blur_set_size(l->blur, w, h);
++			wlr_scene_blur_set_corner_radius(l->blur, corner_radius);
++			wlr_scene_blur_set_should_only_blur_bottom_layer(l->blur, BLUR_XRAY != 0);
++			wlr_scene_blur_set_strength(l->blur, clampf_unit(blur_strength));
++			wlr_scene_blur_set_alpha(l->blur, clampf_unit(blur_alpha));
++		}
++	}
++#endif
++}
++
++static void
++changeopacity(const Arg *arg)
++{
++	Client *c = focustop(selmon);
++	float base, next;
++
++	if (!c || !arg)
++		return;
++	base = (c->custom_opacity > 0.0f) ? c->custom_opacity : client_target_opacity(c);
++	next = clampf_unit(base + arg->f);
++	if (next < 0.05f)
++		next = 0.05f;
++	c->custom_opacity = next;
++	client_set_border_color(c, c->isurgent ? urgentcolor : (c->isfocused ? focuscolor : bordercolor));
++	client_apply_fx(c);
++}
++
++static void
++toggleopacity(const Arg *arg)
++{
++	Client *c = focustop(selmon);
++
++	if (!c)
++		return;
++	if (c->custom_opacity > 0.0f)
++		c->custom_opacity = -1.0f;
++	else
++		c->custom_opacity = (client_target_opacity(c) < 0.99f) ? 1.0f : clampf_unit(default_opacity);
++	client_set_border_color(c, c->isurgent ? urgentcolor : (c->isfocused ? focuscolor : bordercolor));
++	client_apply_fx(c);
++}
++
  void
  applybounds(Client *c, struct wlr_box *bbox)
  {
@@ -744,7 +1056,23 @@ diff -ruN a/dwl.c b/dwl.c
  	}
  
  	if (c->geom.x >= bbox->x + bbox->width)
-@@ -550,7 +645,7 @@
+@@ -527,12 +834,15 @@
+ 
+ 	appid = client_get_appid(c);
+ 	title = client_get_title(c);
++	c->custom_opacity = -1.0f;
+ 
+ 	for (r = rules; r < END(rules); r++) {
+ 		if ((!r->title || strstr(title, r->title))
+ 				&& (!r->id || strstr(appid, r->id))) {
+ 			c->isfloating = r->isfloating;
+ 			newtags |= r->tags;
++			if (r->opacity > 0.0f)
++				c->custom_opacity = r->opacity;
+ 			i = 0;
+ 			wl_list_for_each(m, &mons, link) {
+ 				if (r->monitor == i++)
+@@ -550,7 +860,7 @@
  {
  	Client *c;
  
@@ -753,7 +1081,7 @@ diff -ruN a/dwl.c b/dwl.c
  		return;
  
  	wl_list_for_each(c, &clients, link) {
-@@ -617,7 +712,7 @@
+@@ -617,7 +927,7 @@
  		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
  		ZWLR_LAYER_SHELL_V1_LAYER_TOP,
  	};
@@ -762,7 +1090,7 @@ diff -ruN a/dwl.c b/dwl.c
  		return;
  
  	/* Arrange exclusive surfaces from top->bottom */
-@@ -651,6 +746,26 @@
+@@ -651,6 +961,26 @@
  }
  
  void
@@ -789,7 +1117,7 @@ diff -ruN a/dwl.c b/dwl.c
  axisnotify(struct wl_listener *listener, void *data)
  {
  	/* This event is forwarded by the cursor when a pointer emits an axis event,
-@@ -688,6 +803,7 @@
+@@ -688,6 +1018,7 @@
  	struct wlr_pointer_button_event *event = data;
  	struct wlr_keyboard *keyboard;
  	uint32_t mods;
@@ -797,7 +1125,7 @@ diff -ruN a/dwl.c b/dwl.c
  	Client *c = NULL;
  	LayerSurface *l = NULL;
  	const Button *b;
-@@ -703,7 +819,7 @@
+@@ -703,7 +1034,7 @@
  
  		/* Change focus if the button was _pressed_ over a client
  		   or a layer surface with on-demand keyboard interactivity */
@@ -806,7 +1134,7 @@ diff -ruN a/dwl.c b/dwl.c
  		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
  			focusclient(c, 1);
  		} else if (l && l->layer_surface->current.keyboard_interactive) {
-@@ -720,6 +836,14 @@
+@@ -720,6 +1051,14 @@
  				return;
  			}
  		}
@@ -821,7 +1149,7 @@ diff -ruN a/dwl.c b/dwl.c
  		break;
  	case WL_POINTER_BUTTON_STATE_RELEASED:
  		/* If you released any buttons, we exit interactive move/resize mode. */
-@@ -731,6 +855,10 @@
+@@ -731,6 +1070,10 @@
  			/* Drop the window off on its new monitor */
  			selmon = xytomon(cursor->x, cursor->y);
  			setmon(grabc, selmon, 0);
@@ -832,7 +1160,7 @@ diff -ruN a/dwl.c b/dwl.c
  			grabc = NULL;
  			return;
  		}
-@@ -789,12 +917,21 @@
+@@ -789,12 +1132,21 @@
  void
  cleanup(void)
  {
@@ -854,7 +1182,7 @@ diff -ruN a/dwl.c b/dwl.c
  	if (child_pid > 0) {
  		kill(-child_pid, SIGTERM);
  		waitpid(child_pid, NULL, 0);
-@@ -823,6 +960,10 @@
+@@ -823,6 +1175,10 @@
  	LayerSurface *l, *tmp;
  	size_t i;
  
@@ -865,7 +1193,7 @@ diff -ruN a/dwl.c b/dwl.c
  	/* m->layers[i] are intentionally not unlinked */
  	for (i = 0; i < LENGTH(m->layers); i++) {
  		wl_list_for_each_safe(l, tmp, &m->layers[i], link)
-@@ -836,10 +977,15 @@
+@@ -836,10 +1192,15 @@
  	if (m->lock_surface)
  		destroylocksurface(&m->destroy_lock_surface, NULL);
  	m->wlr_output->data = NULL;
@@ -881,7 +1209,29 @@ diff -ruN a/dwl.c b/dwl.c
  	wlr_scene_node_destroy(&m->fullscreen_bg->node);
  	free(m);
  }
-@@ -1119,13 +1265,21 @@
+@@ -949,6 +1310,7 @@
+ 	}
+ 
+ 	arrangelayers(l->mon);
++	layer_apply_fx(l);
+ }
+ 
+ void
+@@ -1106,6 +1468,13 @@
+ 	l->mon = layer_surface->output->data;
+ 	l->scene_layer = wlr_scene_layer_surface_v1_create(scene_layer, layer_surface);
+ 	l->scene = l->scene_layer->tree;
++#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
++	if (layer_surface->pending.layer != ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
++		l->blur = wlr_scene_blur_create(l->scene, 0, 0);
++		wlr_scene_node_lower_to_bottom(&l->blur->node);
++		wlr_scene_node_set_enabled(&l->blur->node, 0);
++	}
++#endif
+ 	l->popups = surface->data = wlr_scene_tree_create(layer_surface->current.layer
+ 			< ZWLR_LAYER_SHELL_V1_LAYER_TOP ? layers[LyrTop] : scene_layer);
+ 	l->scene->node.data = l->popups->node.data = l;
+@@ -1119,13 +1488,21 @@
  {
  	SessionLock *lock = wl_container_of(listener, lock, new_surface);
  	struct wlr_session_lock_surface_v1 *lock_surface = data;
@@ -906,7 +1256,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	LISTEN(&lock_surface->events.destroy, &m->destroy_lock_surface, destroylocksurface);
  
-@@ -1150,6 +1304,8 @@
+@@ -1150,6 +1527,8 @@
  	m = wlr_output->data = ecalloc(1, sizeof(*m));
  	m->wlr_output = wlr_output;
  
@@ -915,7 +1265,7 @@ diff -ruN a/dwl.c b/dwl.c
  	for (i = 0; i < LENGTH(m->layers); i++)
  		wl_list_init(&m->layers[i]);
  
-@@ -1189,6 +1345,18 @@
+@@ -1189,6 +1568,18 @@
  	wl_list_insert(&mons, &m->link);
  	printstatus();
  
@@ -934,7 +1284,16 @@ diff -ruN a/dwl.c b/dwl.c
  	/* The xdg-protocol specifies:
  	 *
  	 * If the fullscreened surface is not opaque, the compositor must make
-@@ -1405,17 +1573,27 @@
+@@ -1225,6 +1616,8 @@
+ 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
+ 	c->surface.xdg = toplevel->base;
+ 	c->bw = borderpx;
++	c->custom_opacity = -1.0f;
++	c->opacity = clampf_unit(default_opacity);
+ 
+ 	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
+ 	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
+@@ -1405,17 +1798,27 @@
  destroylocksurface(struct wl_listener *listener, void *data)
  {
  	Monitor *m = wl_container_of(listener, m, destroy_lock_surface);
@@ -967,7 +1326,7 @@ diff -ruN a/dwl.c b/dwl.c
  	} else if (!locked) {
  		focusclient(focustop(selmon), 1);
  	} else {
-@@ -1427,10 +1605,24 @@
+@@ -1427,10 +1830,24 @@
  destroynotify(struct wl_listener *listener, void *data)
  {
  	/* Called when the xdg_toplevel is destroyed. */
@@ -993,7 +1352,7 @@ diff -ruN a/dwl.c b/dwl.c
  #ifdef XWAYLAND
  	if (c->type != XDGShell) {
  		wl_list_remove(&c->activate.link);
-@@ -1491,7 +1683,7 @@
+@@ -1491,7 +1908,7 @@
  dirtomon(enum wlr_direction dir)
  {
  	struct wlr_output *next;
@@ -1002,7 +1361,7 @@ diff -ruN a/dwl.c b/dwl.c
  		return selmon;
  	if ((next = wlr_output_layout_adjacent_output(output_layout,
  			dir, selmon->wlr_output, selmon->m.x, selmon->m.y)))
-@@ -1505,6 +1697,224 @@
+@@ -1505,6 +1922,224 @@
  }
  
  void
@@ -1227,29 +1586,33 @@ diff -ruN a/dwl.c b/dwl.c
  focusclient(Client *c, int lift)
  {
  	struct wlr_surface *old = seat->keyboard_state.focused_surface;
-@@ -1540,8 +1950,11 @@
+@@ -1540,8 +2175,12 @@
  
  		/* Don't change border color if there is an exclusive focus or we are
  		 * handling a drag operation */
 -		if (!exclusive_focus && !seat->drag)
 +		if (!exclusive_focus && !seat->drag) {
- 			client_set_border_color(c, focuscolor);
 +			c->isfocused = 1;
+ 			client_set_border_color(c, focuscolor);
 +			client_update_titlebar(c);
++			client_apply_fx(c);
 +		}
  	}
  
  	/* If an overlay is focused, don't focus or activate the client,
-@@ -1558,6 +1971,8 @@
+@@ -1556,8 +2195,11 @@
+ 
+ 	if (focused_client && focused_client != c && !(c && client_is_unmanaged(c))) {
  		struct wlr_surface *s = client_surface(focused_client);
++		focused_client->isfocused = 0;
  		if (c)
  			client_set_border_color(focused_client, bordercolor);
-+		focused_client->isfocused = 0;
 +		client_update_titlebar(focused_client);
++		client_apply_fx(focused_client);
  		if (s && s->mapped)
  			client_activate_surface(s, 0);
  		focused_client = NULL;
-@@ -1673,10 +2088,24 @@
+@@ -1673,10 +2315,24 @@
  void
  handlesig(int signo)
  {
@@ -1277,7 +1640,7 @@ diff -ruN a/dwl.c b/dwl.c
  }
  
  void
-@@ -1684,7 +2113,7 @@
+@@ -1684,7 +2340,7 @@
  {
  	if (!arg || !selmon)
  		return;
@@ -1286,7 +1649,7 @@ diff -ruN a/dwl.c b/dwl.c
  	arrange(selmon);
  }
  
-@@ -1727,6 +2156,10 @@
+@@ -1727,6 +2383,10 @@
  	 * processing.
  	 */
  	const Key *k;
@@ -1297,7 +1660,7 @@ diff -ruN a/dwl.c b/dwl.c
  	for (k = keys; k < END(keys); k++) {
  		if (CLEANMASK(mods) == CLEANMASK(k->mod) && sym == k->keysym && k->func)
  			return k;
-@@ -1734,6 +2167,33 @@
+@@ -1734,6 +2394,33 @@
  	return NULL;
  }
  
@@ -1331,7 +1694,7 @@ diff -ruN a/dwl.c b/dwl.c
  void
  keypress(struct wl_listener *listener, void *data)
  {
-@@ -1756,11 +2216,12 @@
+@@ -1756,11 +2443,12 @@
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
  
@@ -1348,7 +1711,7 @@ diff -ruN a/dwl.c b/dwl.c
  			if (key) {
  				consumed[event->keycode] = 1;
  				key->func(&key->arg);
-@@ -1817,7 +2278,9 @@
+@@ -1817,7 +2505,9 @@
  			1000 / group->wlr_group->keyboard.repeat_info.rate);
  
  	for (int i = 0; i < 2; i++) {
@@ -1359,12 +1722,26 @@ diff -ruN a/dwl.c b/dwl.c
  		if (key) {
  			key->func(&key->arg);
  			break;
-@@ -1901,10 +2364,12 @@
+@@ -1889,6 +2579,7 @@
+ 		/* Unmanaged clients always are floating */
+ 		wlr_scene_node_reparent(&c->scene->node, layers[LyrUnmanaged]);
+ 		wlr_scene_node_set_position(&c->scene->node, c->geom.x, c->geom.y);
++		client_apply_fx(c);
+ 		if (client_wants_focus(c)) {
+ 			focusclient(c, 1);
+ 			exclusive_focus = c;
+@@ -1901,10 +2592,18 @@
  				c->isurgent ? urgentcolor : bordercolor);
  		c->border[i]->node.data = c;
  	}
 +	c->titlebar = wlr_scene_buffer_create(c->scene, NULL);
 +	c->titlebar->node.data = c;
++#if defined(SCENEFX) && BLUR_ENABLE
++	c->blur = wlr_scene_blur_create(c->scene, 0, 0);
++	wlr_scene_node_lower_to_bottom(&c->blur->node);
++	c->blur->node.data = c;
++	wlr_scene_node_set_enabled(&c->blur->node, 0);
++#endif
  
 -	/* Initialize client geometry with room for border */
 +	/* Initialize client geometry with room for border and titlebar */
@@ -1374,7 +1751,16 @@ diff -ruN a/dwl.c b/dwl.c
  
  	/* Insert this client into client lists. */
  	wl_list_insert(&clients, &c->link);
-@@ -1978,6 +2443,522 @@
+@@ -1932,6 +2631,8 @@
+ 	} else {
+ 		applyrules(c);
+ 	}
++	client_set_border_color(c, c->isurgent ? urgentcolor : bordercolor);
++	client_apply_fx(c);
+ 	printstatus();
+ 
+ unset_fullscreen:
+@@ -1978,6 +2679,522 @@
  		wlr_scene_node_raise_to_top(&c->scene->node);
  }
  
@@ -1897,7 +2283,7 @@ diff -ruN a/dwl.c b/dwl.c
  void
  motionabsolute(struct wl_listener *listener, void *data)
  {
-@@ -2034,7 +3015,7 @@
+@@ -2034,7 +3251,7 @@
  			toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
  			if (c && active_constraint->surface == seat->pointer_state.focused_surface) {
  				sx = cursor->x - c->geom.x - c->bw;
@@ -1906,7 +2292,7 @@ diff -ruN a/dwl.c b/dwl.c
  				if (wlr_region_confine(&active_constraint->region, sx, sy,
  						sx + dx, sy + dy, &sx_confined, &sy_confined)) {
  					dx = sx_confined - sx;
-@@ -2058,24 +3039,53 @@
+@@ -2058,24 +3275,53 @@
  	wlr_scene_node_set_position(&drag_icon->node, (int)round(cursor->x), (int)round(cursor->y));
  
  	/* If we are currently grabbing the mouse, handle and return */
@@ -1972,7 +2358,7 @@ diff -ruN a/dwl.c b/dwl.c
  		return;
  	}
  
-@@ -2121,12 +3131,19 @@
+@@ -2121,12 +3367,19 @@
  		wlr_cursor_set_xcursor(cursor, cursor_mgr, "all-scroll");
  		break;
  	case CurResize:
@@ -1998,7 +2384,7 @@ diff -ruN a/dwl.c b/dwl.c
  		break;
  	}
  }
-@@ -2226,10 +3243,11 @@
+@@ -2226,10 +3479,11 @@
  {
  	struct timespec now;
  
@@ -2012,13 +2398,13 @@ diff -ruN a/dwl.c b/dwl.c
  			focusclient(NULL, 0);
  			client_notify_enter(l->layer_surface->surface, wlr_seat_get_keyboard(seat));
  		}
-@@ -2257,38 +3275,9 @@
+@@ -2257,38 +3511,9 @@
  printstatus(void)
  {
  	Monitor *m = NULL;
 -	Client *c;
 -	uint32_t occ, urg, sel;
- 
+-
 -	wl_list_for_each(m, &mons, link) {
 -		occ = urg = 0;
 -		wl_list_for_each(c, &clients, link) {
@@ -2041,7 +2427,7 @@ diff -ruN a/dwl.c b/dwl.c
 -			printf("%s floating \n", m->wlr_output->name);
 -			sel = 0;
 -		}
--
+ 
 -		printf("%s selmon %u\n", m->wlr_output->name, m == selmon);
 -		printf("%s tags %"PRIu32" %"PRIu32" %"PRIu32" %"PRIu32"\n",
 -			m->wlr_output->name, occ, m->tagset[m->seltags], sel, urg);
@@ -2053,7 +2439,7 @@ diff -ruN a/dwl.c b/dwl.c
  }
  
  void
-@@ -2298,7 +3287,7 @@
+@@ -2298,7 +3523,7 @@
  	struct wlr_output_state state = {0};
  	Monitor *m = event->output->data;
  
@@ -2062,7 +2448,7 @@ diff -ruN a/dwl.c b/dwl.c
  		return;
  
  	m->gamma_lut_changed = 1; /* Reapply gamma LUT when re-enabling the output */
-@@ -2361,11 +3350,130 @@
+@@ -2361,11 +3586,130 @@
  	updatemons(NULL, NULL);
  }
  
@@ -2193,7 +2579,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	if (!c->mon || !client_surface(c)->mapped)
  		return;
-@@ -2376,9 +3484,17 @@
+@@ -2376,9 +3720,17 @@
  	c->geom = geo;
  	applybounds(c, bbox);
  
@@ -2213,7 +2599,7 @@ diff -ruN a/dwl.c b/dwl.c
  	wlr_scene_rect_set_size(c->border[0], c->geom.width, c->bw);
  	wlr_scene_rect_set_size(c->border[1], c->geom.width, c->bw);
  	wlr_scene_rect_set_size(c->border[2], c->bw, c->geom.height - 2 * c->bw);
-@@ -2387,7 +3503,8 @@
+@@ -2387,9 +3739,11 @@
  	wlr_scene_node_set_position(&c->border[2]->node, 0, c->bw);
  	wlr_scene_node_set_position(&c->border[3]->node, c->geom.width - c->bw, c->bw);
  
@@ -2222,8 +2608,11 @@ diff -ruN a/dwl.c b/dwl.c
 +	client_set_size(c, cw, ch);
  	client_get_clip(c, &clip);
  	wlr_scene_subsurface_tree_set_clip(&c->scene_surface->node, &clip);
++	client_apply_fx(c);
  }
-@@ -2406,7 +3523,8 @@
+ 
+ void
+@@ -2406,7 +3760,8 @@
  	if (!wlr_backend_start(backend))
  		die("startup: backend_start");
  
@@ -2233,7 +2622,7 @@ diff -ruN a/dwl.c b/dwl.c
  	if (startup_cmd) {
  		int piperw[2];
  		if (pipe(piperw) < 0)
-@@ -2490,15 +3608,63 @@
+@@ -2490,15 +3845,63 @@
  void
  setfloating(Client *c, int floating)
  {
@@ -2298,7 +2687,17 @@ diff -ruN a/dwl.c b/dwl.c
  	printstatus();
  }
  
-@@ -2528,13 +3694,22 @@
+@@ -2521,6 +3924,9 @@
+ 		 * client positions are set by the user and cannot be recalculated */
+ 		resize(c, c->prev, 0);
+ 	}
++	client_set_border_color(c, c->isurgent ? urgentcolor
++			: (c->isfocused ? focuscolor : bordercolor));
++	client_apply_fx(c);
+ 	arrange(c->mon);
+ 	printstatus();
+ }
+@@ -2528,13 +3934,22 @@
  void
  setlayout(const Arg *arg)
  {
@@ -2323,7 +2722,7 @@ diff -ruN a/dwl.c b/dwl.c
  	arrange(selmon);
  	printstatus();
  }
-@@ -2550,7 +3725,7 @@
+@@ -2550,7 +3965,7 @@
  	f = arg->f < 1.0f ? arg->f + selmon->mfact : arg->f - 1.0f;
  	if (f < 0.1 || f > 0.9)
  		return;
@@ -2332,7 +2731,7 @@ diff -ruN a/dwl.c b/dwl.c
  	arrange(selmon);
  }
  
-@@ -2568,9 +3743,27 @@
+@@ -2568,9 +3983,27 @@
  	if (oldmon)
  		arrange(oldmon);
  	if (m) {
@@ -2361,7 +2760,45 @@ diff -ruN a/dwl.c b/dwl.c
  		setfullscreen(c, c->isfullscreen); /* This will call arrange(c->mon) */
  		setfloating(c, c->isfloating);
  	}
-@@ -2714,6 +3907,11 @@
+@@ -2625,6 +4058,23 @@
+ 
+ 	/* Initialize the scene graph used to lay out windows */
+ 	scene = wlr_scene_create();
++#if defined(SCENEFX) && BLUR_ENABLE
++	wlr_scene_set_blur_data(scene, blur_passes, blur_radius, blur_noise,
++			blur_brightness, blur_contrast, blur_saturation);
++#endif
++	(void)unmanaged_opacity;
++	(void)layer_opacity;
++	(void)OPACITY_STEP;
++	(void)(BLUR_XRAY + BLUR_IGNORE_FULLSCREEN + BLUR_ON_LAYERS);
++	(void)blur_passes;
++	(void)blur_radius;
++	(void)blur_noise;
++	(void)blur_brightness;
++	(void)blur_contrast;
++	(void)blur_saturation;
++	(void)blur_strength;
++	(void)blur_alpha;
++	(void)corner_radius;
+ 	root_bg = wlr_scene_rect_create(&scene->tree, 0, 0, rootcolor);
+ 	for (i = 0; i < NUM_LAYERS; i++)
+ 		layers[i] = wlr_scene_tree_create(&scene->tree);
+@@ -2635,8 +4085,13 @@
+ 	 * can also specify a renderer using the WLR_RENDERER env var.
+ 	 * The renderer is responsible for defining the various pixel formats it
+ 	 * supports for shared memory, this configures that for clients. */
++#ifdef SCENEFX
++	if (!(drw = fx_renderer_create(backend)))
++		die("couldn't create fx renderer");
++#else
+ 	if (!(drw = wlr_renderer_autocreate(backend)))
+ 		die("couldn't create renderer");
++#endif
+ 	wl_signal_add(&drw->events.lost, &gpu_reset);
+ 
+ 	/* Create shm, drm and linux_dmabuf interfaces by ourselves.
+@@ -2714,6 +4169,11 @@
  	 */
  	wl_list_init(&clients);
  	wl_list_init(&fstack);
@@ -2373,7 +2810,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	xdg_shell = wlr_xdg_shell_create(dpy, 6);
  	wl_signal_add(&xdg_shell->events.new_toplevel, &new_xdg_toplevel);
-@@ -2762,8 +3960,12 @@
+@@ -2762,8 +4222,12 @@
  	 * Xcursor themes to source cursor images from and makes sure that cursor
  	 * images are available at all scale factors on the screen (necessary for
  	 * HiDPI support). Scaled cursors will be loaded with each output. */
@@ -2388,7 +2825,7 @@ diff -ruN a/dwl.c b/dwl.c
  
  	/*
  	 * wlr_cursor *only* displays an image on screen. It does not move around
-@@ -2816,6 +4018,10 @@
+@@ -2816,6 +4280,10 @@
  	text_input_manager = wlr_text_input_manager_v3_create(dpy);
  	input_method_relay = input_method_relay_create();
  
@@ -2399,7 +2836,7 @@ diff -ruN a/dwl.c b/dwl.c
  	/* Make sure XWayland clients don't connect to the parent X server,
  	 * e.g when running in the x11 backend or the wayland backend and the
  	 * compositor has Xwayland support */
-@@ -2882,8 +4088,12 @@
+@@ -2882,8 +4350,12 @@
  void
  tile(Monitor *m)
  {
@@ -2414,7 +2851,7 @@ diff -ruN a/dwl.c b/dwl.c
  	Client *c;
  
  	wl_list_for_each(c, &clients, link)
-@@ -2892,28 +4102,60 @@
+@@ -2892,28 +4364,60 @@
  	if (n == 0)
  		return;
  
@@ -2486,7 +2923,7 @@ diff -ruN a/dwl.c b/dwl.c
  togglefloating(const Arg *arg)
  {
  	Client *sel = focustop(selmon);
-@@ -2930,6 +4172,78 @@
+@@ -2930,6 +4434,78 @@
  		setfullscreen(sel, !sel->isfullscreen);
  }
  
@@ -2565,7 +3002,7 @@ diff -ruN a/dwl.c b/dwl.c
  void
  toggletag(const Arg *arg)
  {
-@@ -2948,9 +4262,29 @@
+@@ -2948,9 +4524,29 @@
  toggleview(const Arg *arg)
  {
  	uint32_t newtagset;
@@ -2595,7 +3032,7 @@ diff -ruN a/dwl.c b/dwl.c
  	selmon->tagset[selmon->seltags] = newtagset;
  	focusclient(focustop(selmon), 1);
  	arrange(selmon);
-@@ -2999,6 +4333,7 @@
+@@ -2999,6 +4595,7 @@
  		}
  	} else {
  		wl_list_remove(&c->link);
@@ -2603,7 +3040,20 @@ diff -ruN a/dwl.c b/dwl.c
  		setmon(c, NULL, 0);
  		wl_list_remove(&c->flink);
  	}
-@@ -3085,8 +4420,10 @@
+@@ -3018,6 +4615,12 @@
+ 	c->image_capture_scene = NULL;
+ 	c->image_capture_source = NULL;
+ 	wlr_scene_node_destroy(&c->scene->node);
++	c->scene = NULL;
++	c->scene_surface = NULL;
++	c->titlebar = NULL;
++#ifdef SCENEFX
++	c->blur = NULL;
++#endif
+ 	client_surface(c)->data = NULL;
+ 	printstatus();
+ 	motionnotify(0, NULL, 0, 0, 0, 0);
+@@ -3085,8 +4688,10 @@
  
  		if (m->lock_surface) {
  			struct wlr_scene_tree *scene_tree = m->lock_surface->surface->data;
@@ -2616,7 +3066,7 @@ diff -ruN a/dwl.c b/dwl.c
  		}
  
  		/* Calculate the effective monitor geometry to use for clients */
-@@ -3136,6 +4473,7 @@
+@@ -3136,6 +4741,7 @@
  updatetitle(struct wl_listener *listener, void *data)
  {
  	Client *c = wl_container_of(listener, c, set_title);
@@ -2624,7 +3074,7 @@ diff -ruN a/dwl.c b/dwl.c
  	if (c == focustop(c->mon))
  		printstatus();
  
-@@ -3161,18 +4499,42 @@
+@@ -3161,18 +4767,42 @@
  	c->isurgent = 1;
  	printstatus();
  
@@ -2669,7 +3119,7 @@ diff -ruN a/dwl.c b/dwl.c
  	focusclient(focustop(selmon), 1);
  	arrange(selmon);
  	printstatus();
-@@ -3218,21 +4580,34 @@
+@@ -3218,21 +4848,34 @@
  		Client **pc, LayerSurface **pl, double *nx, double *ny)
  {
  	struct wlr_scene_node *node;
@@ -2709,7 +3159,7 @@ diff -ruN a/dwl.c b/dwl.c
  }
  
  void
-@@ -3268,6 +4643,13 @@
+@@ -3268,6 +4911,13 @@
  	arrange(selmon);
  }
  
@@ -2723,7 +3173,7 @@ diff -ruN a/dwl.c b/dwl.c
  #ifdef XWAYLAND
  void
  activatex11(struct wl_listener *listener, void *data)
-@@ -3302,7 +4684,7 @@
+@@ -3302,7 +4952,7 @@
  	if ((c->isfloating && c != grabc) || !c->mon->lt[c->mon->sellt]->arrange) {
  		resize(c, (struct wlr_box){.x = event->x - c->bw,
  				.y = event->y - c->bw, .width = event->width + c->bw * 2,
@@ -2732,19 +3182,37 @@ diff -ruN a/dwl.c b/dwl.c
  	} else {
  		arrange(c->mon);
  	}
-diff -ruN a/Makefile b/Makefile
---- a/Makefile	2026-09-20 12:59:13.000000000 +0300
-+++ b/Makefile	2026-11-29 14:13:04.847669643 +0300
-@@ -12,7 +12,7 @@
+@@ -3319,6 +4969,8 @@
+ 	c->surface.xwayland = xsurface;
+ 	c->type = X11;
+ 	c->bw = client_is_unmanaged(c) ? 0 : borderpx;
++	c->custom_opacity = -1.0f;
++	c->opacity = clampf_unit(default_opacity);
+ 
+ 	/* Listen to the various events it can emit */
+ 	LISTEN(&xsurface->events.associate, &c->associate, associatex11);
+--- a/Makefile	2026-11-30 14:59:56.812061655 +0300
++++ b/Makefile	2026-11-30 15:00:28.030980410 +0300
+@@ -5,23 +5,24 @@
+ 
+ # flags for compiling
+ DWLCPPFLAGS = -I. -DWLR_USE_UNSTABLE -D_POSIX_C_SOURCE=200809L \
+-	-DVERSION=\"$(VERSION)\" $(XWAYLAND) $(CPPFLAGS)
++	-DVERSION=\"$(VERSION)\" $(XWAYLAND) $(SCENEFX_CPPFLAGS) $(CPPFLAGS)
+ DWLDEVCFLAGS = -g -Wpedantic -Wall -Wextra -Wdeclaration-after-statement \
+ 	-Wno-unused-parameter -Wshadow -Wunused-macros -Werror=strict-prototypes \
+ 	-Werror=implicit -Werror=return-type -Werror=incompatible-pointer-types \
  	-Wfloat-conversion
  
  # CFLAGS / LDFLAGS
 -PKGS      = wayland-server xkbcommon libinput $(XLIBS)
+-DWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEVCFLAGS) $(CFLAGS)
+-LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
 +PKGS      = wayland-server xkbcommon libinput pangocairo $(XLIBS)
- DWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEVCFLAGS) $(CFLAGS)
- LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
++DWLCFLAGS = $(SCENEFX_CFLAGS) `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEVCFLAGS) $(CFLAGS)
++LDLIBS    = $(SCENEFX_LIBS) `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
  
-@@ -20,8 +20,9 @@
+ all: dwl
  dwl: dwl.c client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
  	ext-image-copy-capture-v1-protocol.h \
  	pointer-constraints-unstable-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h \
@@ -2781,9 +3249,8 @@ diff -ruN a/Makefile b/Makefile
  		dwl-$(VERSION)
  	tar -caf dwl-$(VERSION).tar.gz dwl-$(VERSION)
  	rm -rf dwl-$(VERSION)
-diff -ruN a/protocols/dwl-ipc-unstable-v2.xml b/protocols/dwl-ipc-unstable-v2.xml
 --- a/protocols/dwl-ipc-unstable-v2.xml	1970-01-01 02:00:00.000000000 +0200
-+++ b/protocols/dwl-ipc-unstable-v2.xml	2026-11-29 14:12:34.425568522 +0300
++++ b/protocols/dwl-ipc-unstable-v2.xml	1970-01-01 02:00:00.000000000 +0200
 @@ -0,0 +1,191 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
@@ -2976,9 +3443,8 @@ diff -ruN a/protocols/dwl-ipc-unstable-v2.xml b/protocols/dwl-ipc-unstable-v2.xm
 +    </event>
 +  </interface>
 +</protocol>
-diff -ruN a/simple_scratchpad.h b/simple_scratchpad.h
 --- a/simple_scratchpad.h	1970-01-01 02:00:00.000000000 +0200
-+++ b/simple_scratchpad.h	2026-11-30 10:42:58.563052883 +0300
++++ b/simple_scratchpad.h	1970-01-01 02:00:00.000000000 +0200
 @@ -0,0 +1,92 @@
 +/* ************************************************************************** */
 +/*                                                 @@@            @@@@@@@@    */

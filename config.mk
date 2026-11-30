@@ -30,6 +30,12 @@ XLIBS =
 XWAYLAND = -DXWAYLAND
 XLIBS = xcb xcb-icccm
 
+# Optional SceneFX support (enables background blur and rounded corners)
+# Automatically enabled when scenefx-0.5 is installed; comment out to disable.
+SCENEFX_CPPFLAGS = `$(PKG_CONFIG) --exists scenefx-0.5 && echo -DSCENEFX || true`
+SCENEFX_CFLAGS   = `$(PKG_CONFIG) --exists scenefx-0.5 && $(PKG_CONFIG) --cflags scenefx-0.5 || true`
+SCENEFX_LIBS     = `$(PKG_CONFIG) --exists scenefx-0.5 && $(PKG_CONFIG) --libs scenefx-0.5 || true`
+
 # dwl itself only uses C99 features, but wlroots' headers use anonymous unions (C11).
 # To avoid warnings about them, we do not use -std=c99 and instead of using the
 # gmake default 'CC=c99', we use cc.

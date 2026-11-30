@@ -25,6 +25,42 @@ static const float focuscolor[]            = COLOR(0x000000ff); /* focused borde
 static const float urgentcolor[]           = COLOR(0xdb3279ff); /* urgent border #DB3279 */
 static const float fullscreen_bg[]         = {0.0f, 0.0f, 0.0f, 1.0f};
 
+/* Opacity & Blur (0.0f = transparent, 1.0f = opaque)
+ * Use the #define switches (1 = enabled, 0 = disabled) and numbers below to manage
+ * every opacity and blur rate. Background blur & rounded corners use scenefx-0.5
+ * (auto-detected at build time; opacity works everywhere with standard wlroots).
+ */
+#define OPACITY_ON_TITLEBAR     1       /* 1 = apply titlebar_opacity to titlebars, 0 = opaque */
+#define OPACITY_ON_BORDER       1       /* 1 = apply border_opacity to borders, 0 = opaque */
+#define OPACITY_ON_FULLSCREEN   0       /* 0 = use fullscreen_opacity in fullscreen, 1 = keep window opacity */
+#define OPACITY_ON_UNMANAGED    0       /* 1 = apply unmanaged_opacity to popups/tooltips, 0 = default */
+#define OPACITY_ON_LAYERS       0       /* 1 = apply layer_opacity to bars/launchers (not wallpaper), 0 = off */
+#define OPACITY_KEYBINDS        1       /* 1 = enable Super+o / Super+Shift+o / Super+Ctrl+o keys, 0 = off */
+#define OPACITY_STEP            0.05f   /* step for runtime opacity +/- keybindings */
+
+static const float default_opacity         = 0.7f;  /* focused/default window opacity (change this number) */
+static const float unfocused_opacity       = 0.7f;  /* unfocused window opacity */
+static const float fullscreen_opacity      = 1.0f;  /* fullscreen window opacity */
+static const float titlebar_opacity        = 0.7f;  /* window titlebar opacity */
+static const float border_opacity          = 0.7f;  /* window border opacity */
+static const float unmanaged_opacity       = 1.0f;  /* unmanaged X11 popup/menu opacity */
+static const float layer_opacity           = 1.0f;  /* layer-shell opacity (when OPACITY_ON_LAYERS = 1) */
+
+#define BLUR_ENABLE             0       /* 1 = enable background blur (requires scenefx-0.5), 0 = off */
+#define BLUR_XRAY               0       /* 1 = blur only bottom/wallpaper layer, 0 = blur stacked windows */
+#define BLUR_IGNORE_FULLSCREEN  1       /* 1 = disable blur behind fullscreen windows */
+#define BLUR_ON_LAYERS          0       /* 1 = enable blur behind layer-shell surfaces (waybar, wmenu, etc.) */
+
+static const int   blur_passes             = 3;     /* blur passes (higher = smoother, heavier GPU) */
+static const int   blur_radius             = 4;     /* blur radius in pixels */
+static const float blur_noise              = 0.02f; /* blur grain/noise (0.0f - 1.0f) */
+static const float blur_brightness         = 1.0f;  /* blur brightness (1.0f = normal) */
+static const float blur_contrast           = 1.0f;  /* blur contrast (1.0f = normal) */
+static const float blur_saturation         = 1.0f;  /* blur saturation (1.0f = normal) */
+static const float blur_strength           = 1.0f;  /* per-window blur strength (0.0f - 1.0f) */
+static const float blur_alpha              = 1.0f;  /* per-window blur alpha (0.0f - 1.0f) */
+static const int   corner_radius           = 0;     /* rounded corner radius in px (0 = square, scenefx-0.5) */
+
 /* Sway-style window titlebar (for 1080p scale 1, consider height 28 & "JetBrains Mono 14px") */
 static const unsigned int titlebar_height  = 42;
 static const char *titlebar_font           = "JetBrains Mono 28px";
@@ -90,10 +126,11 @@ static const char *const autostart[] = {
 	NULL /* terminate */
 };
 
-/* window rules */
+/* window rules (opacity <= 0.0f uses default/unfocused opacity; > 0.0f overrides per app) */
 static const Rule rules[] = {
-	/* app_id             title       tags mask     isfloating   monitor */
-	{ NULL,               NULL,       0,            0,           -1 },
+	/* app_id             title       tags mask     isfloating   monitor   opacity */
+	/* { "firefox",       NULL,       0,            0,           -1,       1.0f }, */
+	{ NULL,               NULL,       0,            0,           -1,       0.0f },
 };
 
 /* layout(s) */
@@ -226,6 +263,12 @@ static const Key keys[] = {
 	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_space,             togglefloating,   {0} },
 	{ MODKEY,                                 XKB_KEY_f,                 togglefullscreen, {0} },
 	{ MODKEY,                                 XKB_KEY_Tab,               view,             {0} },
+#if OPACITY_KEYBINDS
+	/* Per-window runtime opacity controls */
+	{ MODKEY,                                 XKB_KEY_o,                 toggleopacity,    {0} },
+	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_o,                 changeopacity,    {.f = +OPACITY_STEP} },
+	{ MODKEY|WLR_MODIFIER_CTRL,               XKB_KEY_o,                 changeopacity,    {.f = -OPACITY_STEP} },
+#endif
 
 	/* Multi-monitor navigation */
 	{ MODKEY,                                 XKB_KEY_comma,             focusmon,         {.i = WLR_DIRECTION_LEFT} },

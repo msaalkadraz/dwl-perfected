@@ -11,6 +11,7 @@ provides=('wayland-compositor')
 conflicts=('dwl')
 makedepends=('wayland-protocols' 'pkgconf')
 optdepends=(
+	'scenefx: optional background blur and rounded corners'
 	'xorg-xwayland: X11 application support'
 	'waybar: status bar with dwl/tags support'
 	'wmenu: Wayland application launcher'

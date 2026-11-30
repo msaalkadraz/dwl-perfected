@@ -55,7 +55,12 @@
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_relative_pointer_v1.h>
+#ifdef SCENEFX
+#include <scenefx/types/wlr_scene.h>
+#include <scenefx/render/fx_renderer/fx_renderer.h>
+#else
 #include <wlr/types/wlr_scene.h>
+#endif
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_server_decoration.h>
@@ -169,9 +174,14 @@ typedef struct {
 	unsigned int bw;
 	uint32_t tags;
 	struct wlr_box floatgeom;
+	float opacity;
+	float custom_opacity;
 	int isfloating, isurgent, isfullscreen, isfocused, has_floatgeom;
 	char *rendered_title;
 	int rendered_w, rendered_focus, rendered_urgent;
+#ifdef SCENEFX
+	struct wlr_scene_blur *blur;
+#endif
 	struct wl_list link_temp;
 } Client;
 
@@ -214,6 +224,9 @@ typedef struct {
 	struct wlr_scene_tree *scene;
 	struct wlr_scene_tree *popups;
 	struct wlr_scene_layer_surface_v1 *scene_layer;
+#ifdef SCENEFX
+	struct wlr_scene_blur *blur;
+#endif
 	struct wl_list link;
 	int mapped;
 	struct wlr_layer_surface_v1 *layer_surface;
@@ -276,6 +289,7 @@ typedef struct {
 	uint32_t tags;
 	int isfloating;
 	int monitor;
+	float opacity;
 } Rule;
 
 typedef struct {
@@ -299,9 +313,15 @@ static void autostartexec(void);
 static void axisnotify(struct wl_listener *listener, void *data);
 static void buttonpress(struct wl_listener *listener, void *data);
 static void capturerequest(struct wl_listener *listener, void *data);
+static void changeopacity(const Arg *arg);
 static void chvt(const Arg *arg);
 static void checkidleinhibitor(struct wlr_surface *exclude);
+static float clampf_unit(float v);
+static void client_apply_fx(Client *c);
+static float client_target_opacity(Client *c);
 static void client_update_titlebar(Client *c);
+static void layer_apply_fx(LayerSurface *l);
+static void toggleopacity(const Arg *arg);
 static void cleanup(void);
 static void cleanupmon(struct wl_listener *listener, void *data);
 static void cleanuplisteners(void);
@@ -578,6 +598,198 @@ struct Pertag {
 #include "simple_scratchpad.h"
 
 /* function implementations */
+static float
+clampf_unit(float v)
+{
+	if (v < 0.0f)
+		return 0.0f;
+	if (v > 1.0f)
+		return 1.0f;
+	return v;
+}
+
+static void
+scene_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
+{
+	Client *c = data;
+#ifdef SCENEFX
+	int r;
+	struct fx_corner_radii radii;
+#endif
+
+	wlr_scene_buffer_set_opacity(buffer, c->opacity);
+#ifdef SCENEFX
+	if (corner_radius > 0) {
+		r = c->isfullscreen ? 0 : corner_radius;
+		radii = (titlebar_height > 0 && !c->isfullscreen)
+				? corner_radii_bottom(r)
+				: corner_radii_all(r);
+		wlr_scene_buffer_set_corner_radii(buffer, radii);
+	}
+#endif
+}
+
+static float
+client_target_opacity(Client *c)
+{
+	if (c->isfullscreen && !OPACITY_ON_FULLSCREEN)
+		return clampf_unit(fullscreen_opacity);
+	if (c->custom_opacity > 0.0f)
+		return clampf_unit(c->custom_opacity);
+	return clampf_unit(c->isfocused ? default_opacity : unfocused_opacity);
+}
+
+static void
+client_apply_fx(Client *c)
+{
+	float tb_op;
+#ifdef SCENEFX
+	int r;
+#if BLUR_ENABLE
+	int cw, ch, blur_on;
+#endif
+#endif
+
+	if (!c || !c->scene)
+		return;
+
+	if (client_is_unmanaged(c)) {
+#if OPACITY_ON_UNMANAGED
+		c->opacity = clampf_unit(unmanaged_opacity);
+		wlr_scene_node_for_each_buffer(&c->scene->node, scene_buffer_apply_fx_iter, c);
+#endif
+		return;
+	}
+
+	c->opacity = client_target_opacity(c);
+	if (c->scene_surface)
+		wlr_scene_node_for_each_buffer(&c->scene_surface->node, scene_buffer_apply_fx_iter, c);
+
+	if (c->titlebar) {
+		if (c->isfullscreen && !OPACITY_ON_FULLSCREEN)
+			tb_op = clampf_unit(fullscreen_opacity);
+		else if (!OPACITY_ON_TITLEBAR)
+			tb_op = 1.0f;
+		else if (c->custom_opacity > 0.0f)
+			tb_op = clampf_unit(c->custom_opacity);
+		else
+			tb_op = clampf_unit(titlebar_opacity);
+		wlr_scene_buffer_set_opacity(c->titlebar, tb_op);
+#ifdef SCENEFX
+		if (corner_radius > 0) {
+			r = c->isfullscreen ? 0 : corner_radius;
+			wlr_scene_buffer_set_corner_radii(c->titlebar, corner_radii_top(r));
+		}
+#endif
+	}
+
+#ifdef SCENEFX
+	r = c->isfullscreen ? 0 : corner_radius;
+	if (r > 0 && c->border[0]) {
+		wlr_scene_rect_set_corner_radii(c->border[0], corner_radii_top(r));
+		wlr_scene_rect_set_corner_radii(c->border[1], corner_radii_bottom(r));
+		wlr_scene_rect_set_corner_radii(c->border[2], corner_radii_none());
+		wlr_scene_rect_set_corner_radii(c->border[3], corner_radii_none());
+	}
+#if BLUR_ENABLE
+	if (c->blur) {
+		cw = MAX(0, (int)c->geom.width - 2 * (int)c->bw);
+		ch = MAX(0, (int)c->geom.height - 2 * (int)c->bw);
+		blur_on = cw > 0 && ch > 0 && !(c->isfullscreen && BLUR_IGNORE_FULLSCREEN);
+		wlr_scene_node_set_enabled(&c->blur->node, blur_on);
+		if (blur_on) {
+			wlr_scene_node_set_position(&c->blur->node, c->bw, c->bw);
+			wlr_scene_blur_set_size(c->blur, cw, ch);
+			wlr_scene_blur_set_corner_radius(c->blur, r);
+			wlr_scene_blur_set_should_only_blur_bottom_layer(c->blur, BLUR_XRAY != 0);
+			wlr_scene_blur_set_strength(c->blur, clampf_unit(blur_strength));
+			wlr_scene_blur_set_alpha(c->blur, clampf_unit(blur_alpha));
+		}
+	}
+#endif
+#endif
+}
+
+#if OPACITY_ON_LAYERS || (defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS)
+static void
+layer_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
+{
+#if OPACITY_ON_LAYERS
+	wlr_scene_buffer_set_opacity(buffer, clampf_unit(layer_opacity));
+#endif
+#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
+	if (corner_radius > 0)
+		wlr_scene_buffer_set_corner_radius(buffer, corner_radius);
+#endif
+}
+#endif
+
+static void
+layer_apply_fx(LayerSurface *l)
+{
+#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
+	int w, h, blur_on;
+#endif
+
+	if (!l || !l->scene || !l->layer_surface)
+		return;
+	if (l->layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND)
+		return;
+
+#if OPACITY_ON_LAYERS || (defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS)
+	wlr_scene_node_for_each_buffer(&l->scene->node, layer_buffer_apply_fx_iter, l);
+#endif
+
+#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
+	if (l->blur) {
+		w = l->layer_surface->surface->current.width;
+		h = l->layer_surface->surface->current.height;
+		blur_on = l->mapped && w > 0 && h > 0;
+		wlr_scene_node_set_enabled(&l->blur->node, blur_on);
+		if (blur_on) {
+			wlr_scene_node_set_position(&l->blur->node, 0, 0);
+			wlr_scene_blur_set_size(l->blur, w, h);
+			wlr_scene_blur_set_corner_radius(l->blur, corner_radius);
+			wlr_scene_blur_set_should_only_blur_bottom_layer(l->blur, BLUR_XRAY != 0);
+			wlr_scene_blur_set_strength(l->blur, clampf_unit(blur_strength));
+			wlr_scene_blur_set_alpha(l->blur, clampf_unit(blur_alpha));
+		}
+	}
+#endif
+}
+
+static void
+changeopacity(const Arg *arg)
+{
+	Client *c = focustop(selmon);
+	float base, next;
+
+	if (!c || !arg)
+		return;
+	base = (c->custom_opacity > 0.0f) ? c->custom_opacity : client_target_opacity(c);
+	next = clampf_unit(base + arg->f);
+	if (next < 0.05f)
+		next = 0.05f;
+	c->custom_opacity = next;
+	client_set_border_color(c, c->isurgent ? urgentcolor : (c->isfocused ? focuscolor : bordercolor));
+	client_apply_fx(c);
+}
+
+static void
+toggleopacity(const Arg *arg)
+{
+	Client *c = focustop(selmon);
+
+	if (!c)
+		return;
+	if (c->custom_opacity > 0.0f)
+		c->custom_opacity = -1.0f;
+	else
+		c->custom_opacity = (client_target_opacity(c) < 0.99f) ? 1.0f : clampf_unit(default_opacity);
+	client_set_border_color(c, c->isurgent ? urgentcolor : (c->isfocused ? focuscolor : bordercolor));
+	client_apply_fx(c);
+}
+
 void
 applybounds(Client *c, struct wlr_box *bbox)
 {
@@ -622,12 +834,15 @@ applyrules(Client *c)
 
 	appid = client_get_appid(c);
 	title = client_get_title(c);
+	c->custom_opacity = -1.0f;
 
 	for (r = rules; r < END(rules); r++) {
 		if ((!r->title || strstr(title, r->title))
 				&& (!r->id || strstr(appid, r->id))) {
 			c->isfloating = r->isfloating;
 			newtags |= r->tags;
+			if (r->opacity > 0.0f)
+				c->custom_opacity = r->opacity;
 			i = 0;
 			wl_list_for_each(m, &mons, link) {
 				if (r->monitor == i++)
@@ -1095,6 +1310,7 @@ commitlayersurfacenotify(struct wl_listener *listener, void *data)
 	}
 
 	arrangelayers(l->mon);
+	layer_apply_fx(l);
 }
 
 void
@@ -1252,6 +1468,13 @@ createlayersurface(struct wl_listener *listener, void *data)
 	l->mon = layer_surface->output->data;
 	l->scene_layer = wlr_scene_layer_surface_v1_create(scene_layer, layer_surface);
 	l->scene = l->scene_layer->tree;
+#if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
+	if (layer_surface->pending.layer != ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
+		l->blur = wlr_scene_blur_create(l->scene, 0, 0);
+		wlr_scene_node_lower_to_bottom(&l->blur->node);
+		wlr_scene_node_set_enabled(&l->blur->node, 0);
+	}
+#endif
 	l->popups = surface->data = wlr_scene_tree_create(layer_surface->current.layer
 			< ZWLR_LAYER_SHELL_V1_LAYER_TOP ? layers[LyrTop] : scene_layer);
 	l->scene->node.data = l->popups->node.data = l;
@@ -1393,6 +1616,8 @@ createnotify(struct wl_listener *listener, void *data)
 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
 	c->surface.xdg = toplevel->base;
 	c->bw = borderpx;
+	c->custom_opacity = -1.0f;
+	c->opacity = clampf_unit(default_opacity);
 
 	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
 	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
@@ -1951,9 +2176,10 @@ focusclient(Client *c, int lift)
 		/* Don't change border color if there is an exclusive focus or we are
 		 * handling a drag operation */
 		if (!exclusive_focus && !seat->drag) {
-			client_set_border_color(c, focuscolor);
 			c->isfocused = 1;
+			client_set_border_color(c, focuscolor);
 			client_update_titlebar(c);
+			client_apply_fx(c);
 		}
 	}
 
@@ -1969,10 +2195,11 @@ focusclient(Client *c, int lift)
 
 	if (focused_client && focused_client != c && !(c && client_is_unmanaged(c))) {
 		struct wlr_surface *s = client_surface(focused_client);
+		focused_client->isfocused = 0;
 		if (c)
 			client_set_border_color(focused_client, bordercolor);
-		focused_client->isfocused = 0;
 		client_update_titlebar(focused_client);
+		client_apply_fx(focused_client);
 		if (s && s->mapped)
 			client_activate_surface(s, 0);
 		focused_client = NULL;
@@ -2352,6 +2579,7 @@ mapnotify(struct wl_listener *listener, void *data)
 		/* Unmanaged clients always are floating */
 		wlr_scene_node_reparent(&c->scene->node, layers[LyrUnmanaged]);
 		wlr_scene_node_set_position(&c->scene->node, c->geom.x, c->geom.y);
+		client_apply_fx(c);
 		if (client_wants_focus(c)) {
 			focusclient(c, 1);
 			exclusive_focus = c;
@@ -2366,6 +2594,12 @@ mapnotify(struct wl_listener *listener, void *data)
 	}
 	c->titlebar = wlr_scene_buffer_create(c->scene, NULL);
 	c->titlebar->node.data = c;
+#if defined(SCENEFX) && BLUR_ENABLE
+	c->blur = wlr_scene_blur_create(c->scene, 0, 0);
+	wlr_scene_node_lower_to_bottom(&c->blur->node);
+	c->blur->node.data = c;
+	wlr_scene_node_set_enabled(&c->blur->node, 0);
+#endif
 
 	/* Initialize client geometry with room for border and titlebar */
 	c->geom.width += 2 * c->bw;
@@ -2397,6 +2631,8 @@ mapnotify(struct wl_listener *listener, void *data)
 	} else {
 		applyrules(c);
 	}
+	client_set_border_color(c, c->isurgent ? urgentcolor : bordercolor);
+	client_apply_fx(c);
 	printstatus();
 
 unset_fullscreen:
@@ -3507,6 +3743,7 @@ resize(Client *c, struct wlr_box geo, int interact)
 	client_set_size(c, cw, ch);
 	client_get_clip(c, &clip);
 	wlr_scene_subsurface_tree_set_clip(&c->scene_surface->node, &clip);
+	client_apply_fx(c);
 }
 
 void
@@ -3687,6 +3924,9 @@ setfullscreen(Client *c, int fullscreen)
 		 * client positions are set by the user and cannot be recalculated */
 		resize(c, c->prev, 0);
 	}
+	client_set_border_color(c, c->isurgent ? urgentcolor
+			: (c->isfocused ? focuscolor : bordercolor));
+	client_apply_fx(c);
 	arrange(c->mon);
 	printstatus();
 }
@@ -3818,6 +4058,23 @@ setup(void)
 
 	/* Initialize the scene graph used to lay out windows */
 	scene = wlr_scene_create();
+#if defined(SCENEFX) && BLUR_ENABLE
+	wlr_scene_set_blur_data(scene, blur_passes, blur_radius, blur_noise,
+			blur_brightness, blur_contrast, blur_saturation);
+#endif
+	(void)unmanaged_opacity;
+	(void)layer_opacity;
+	(void)OPACITY_STEP;
+	(void)(BLUR_XRAY + BLUR_IGNORE_FULLSCREEN + BLUR_ON_LAYERS);
+	(void)blur_passes;
+	(void)blur_radius;
+	(void)blur_noise;
+	(void)blur_brightness;
+	(void)blur_contrast;
+	(void)blur_saturation;
+	(void)blur_strength;
+	(void)blur_alpha;
+	(void)corner_radius;
 	root_bg = wlr_scene_rect_create(&scene->tree, 0, 0, rootcolor);
 	for (i = 0; i < NUM_LAYERS; i++)
 		layers[i] = wlr_scene_tree_create(&scene->tree);
@@ -3828,8 +4085,13 @@ setup(void)
 	 * can also specify a renderer using the WLR_RENDERER env var.
 	 * The renderer is responsible for defining the various pixel formats it
 	 * supports for shared memory, this configures that for clients. */
+#ifdef SCENEFX
+	if (!(drw = fx_renderer_create(backend)))
+		die("couldn't create fx renderer");
+#else
 	if (!(drw = wlr_renderer_autocreate(backend)))
 		die("couldn't create renderer");
+#endif
 	wl_signal_add(&drw->events.lost, &gpu_reset);
 
 	/* Create shm, drm and linux_dmabuf interfaces by ourselves.
@@ -4353,6 +4615,12 @@ unmapnotify(struct wl_listener *listener, void *data)
 	c->image_capture_scene = NULL;
 	c->image_capture_source = NULL;
 	wlr_scene_node_destroy(&c->scene->node);
+	c->scene = NULL;
+	c->scene_surface = NULL;
+	c->titlebar = NULL;
+#ifdef SCENEFX
+	c->blur = NULL;
+#endif
 	client_surface(c)->data = NULL;
 	printstatus();
 	motionnotify(0, NULL, 0, 0, 0, 0);
@@ -4701,6 +4969,8 @@ createnotifyx11(struct wl_listener *listener, void *data)
 	c->surface.xwayland = xsurface;
 	c->type = X11;
 	c->bw = client_is_unmanaged(c) ? 0 : borderpx;
+	c->custom_opacity = -1.0f;
+	c->opacity = clampf_unit(default_opacity);
 
 	/* Listen to the various events it can emit */
 	LISTEN(&xsurface->events.associate, &c->associate, associatex11);
