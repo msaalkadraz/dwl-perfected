@@ -579,12 +579,13 @@ enum { SPLIT_NONE = 0, SPLIT_H, SPLIT_V };
 struct SplitNode {
 	int split_dir;
 	int next_split;
-	float ratio;
+	float weight;
 	struct wlr_box box;
 	Client *client;
-	SplitNode *left;
-	SplitNode *right;
 	SplitNode *parent;
+	SplitNode **children;
+	int nchildren;
+	int capchildren;
 };
 
 struct Pertag {
@@ -593,7 +594,7 @@ struct Pertag {
 	float mfacts[TAGCOUNT + 1]; /* mfacts per tag */
 	unsigned int sellts[TAGCOUNT + 1]; /* selected layouts */
 	const Layout *ltidxs[TAGCOUNT + 1][2]; /* matrix of tags and layouts indexes  */
-	SplitNode *trees[TAGCOUNT + 1]; /* binary split tree per tag */
+	SplitNode *trees[TAGCOUNT + 1]; /* Sway-style container tree per tag */
 };
 
 #include "simple_scratchpad.h"
@@ -2729,13 +2730,78 @@ monocle(Monitor *m)
 		wlr_scene_node_raise_to_top(&c->scene->node);
 }
 
+static SplitNode *
+split_new_leaf(Client *c)
+{
+	SplitNode *n = ecalloc(1, sizeof(*n));
+	n->split_dir = SPLIT_NONE;
+	n->weight = 1.0f;
+	n->client = c;
+	return n;
+}
+
+static SplitNode *
+split_new_container(int dir)
+{
+	SplitNode *n = ecalloc(1, sizeof(*n));
+	n->split_dir = dir;
+	n->weight = 1.0f;
+	return n;
+}
+
+static int
+split_index_of(SplitNode *parent, SplitNode *child)
+{
+	if (!parent || !child)
+		return -1;
+	for (int i = 0; i < parent->nchildren; i++) {
+		if (parent->children[i] == child)
+			return i;
+	}
+	return -1;
+}
+
+static float
+split_avg_weight(SplitNode *parent)
+{
+	float sum = 0.0f;
+	if (!parent || parent->nchildren <= 0)
+		return 1.0f;
+	for (int i = 0; i < parent->nchildren; i++)
+		sum += parent->children[i]->weight;
+	return (sum > 0.0f) ? (sum / (float)parent->nchildren) : 1.0f;
+}
+
+static void
+split_add_child_at(SplitNode *parent, SplitNode *child, int idx)
+{
+	if (idx < 0)
+		idx = 0;
+	if (idx > parent->nchildren)
+		idx = parent->nchildren;
+	if (parent->nchildren >= parent->capchildren) {
+		int newcap = parent->capchildren ? parent->capchildren * 2 : 4;
+		SplitNode **arr = realloc(parent->children, (size_t)newcap * sizeof(*arr));
+		if (!arr)
+			die("realloc:");
+		parent->children = arr;
+		parent->capchildren = newcap;
+	}
+	for (int i = parent->nchildren; i > idx; i--)
+		parent->children[i] = parent->children[i - 1];
+	parent->children[idx] = child;
+	parent->nchildren++;
+	child->parent = parent;
+}
+
 static void
 split_free_tree(SplitNode *n)
 {
 	if (!n)
 		return;
-	split_free_tree(n->left);
-	split_free_tree(n->right);
+	for (int i = 0; i < n->nchildren; i++)
+		split_free_tree(n->children[i]);
+	free(n->children);
 	free(n);
 }
 
@@ -2749,14 +2815,18 @@ split_find_client(SplitNode *n, Client *c)
 		return n;
 	if (n->client)
 		return NULL;
-	found = split_find_client(n->left, c);
-	return found ? found : split_find_client(n->right, c);
+	for (int i = 0; i < n->nchildren; i++) {
+		found = split_find_client(n->children[i], c);
+		if (found)
+			return found;
+	}
+	return NULL;
 }
 
 static SplitNode *
 split_filter_node(SplitNode *n, Monitor *m, Client *remove_c)
 {
-	SplitNode *keep;
+	int write = 0;
 	if (!n)
 		return NULL;
 	if (n->client) {
@@ -2765,29 +2835,31 @@ split_filter_node(SplitNode *n, Monitor *m, Client *remove_c)
 			: (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen);
 		if (keep_leaf)
 			return n;
+		free(n->children);
 		free(n);
 		return NULL;
 	}
-	n->left = split_filter_node(n->left, m, remove_c);
-	n->right = split_filter_node(n->right, m, remove_c);
-	if (!n->left && !n->right) {
+	for (int i = 0; i < n->nchildren; i++) {
+		SplitNode *child = split_filter_node(n->children[i], m, remove_c);
+		if (child) {
+			child->parent = n;
+			n->children[write++] = child;
+		}
+	}
+	n->nchildren = write;
+	if (n->nchildren == 0) {
+		free(n->children);
 		free(n);
 		return NULL;
 	}
-	if (!n->left) {
-		keep = n->right;
+	if (n->nchildren == 1 && (n->parent != NULL || !n->children[0]->client)) {
+		SplitNode *keep = n->children[0];
 		keep->parent = n->parent;
+		keep->weight = n->parent ? n->weight : 1.0f;
+		free(n->children);
 		free(n);
 		return keep;
 	}
-	if (!n->right) {
-		keep = n->left;
-		keep->parent = n->parent;
-		free(n);
-		return keep;
-	}
-	n->left->parent = n;
-	n->right->parent = n;
 	return n;
 }
 
@@ -2821,68 +2893,86 @@ static void
 split_detach(SplitNode **root, SplitNode *leaf)
 {
 	SplitNode *p = leaf->parent;
-	SplitNode *sib, *gp;
+	int idx;
 	if (!p) {
 		*root = NULL;
 		return;
 	}
-	sib = (p->left == leaf) ? p->right : p->left;
-	gp = p->parent;
-	sib->parent = gp;
-	if (!gp)
-		*root = sib;
-	else if (gp->left == p)
-		gp->left = sib;
-	else
-		gp->right = sib;
-	free(p);
+	idx = split_index_of(p, leaf);
+	if (idx >= 0) {
+		for (int i = idx; i < p->nchildren - 1; i++)
+			p->children[i] = p->children[i + 1];
+		p->nchildren--;
+	}
 	leaf->parent = NULL;
+
+	if (p->nchildren == 0) {
+		if (p == *root)
+			*root = NULL;
+		free(p->children);
+		free(p);
+		return;
+	}
+	if (p->nchildren == 1 && (p->parent != NULL || !p->children[0]->client)) {
+		SplitNode *sib = p->children[0];
+		SplitNode *gp = p->parent;
+		sib->parent = gp;
+		if (!gp) {
+			sib->weight = 1.0f;
+			*root = sib;
+		} else {
+			int pidx = split_index_of(gp, p);
+			sib->weight = p->weight;
+			if (pidx >= 0)
+				gp->children[pidx] = sib;
+		}
+		free(p->children);
+		free(p);
+	}
 }
 
 static SplitNode *
 split_first_leaf(SplitNode *n)
 {
 	while (n && !n->client)
-		n = n->left;
+		n = (n->nchildren > 0) ? n->children[0] : NULL;
 	return n;
 }
 
 static void
 split_wrap_node(SplitNode **root, SplitNode *target, SplitNode *new_node, int dir, int new_on_right)
 {
-	SplitNode *p = ecalloc(1, sizeof(*p));
+	SplitNode *p = split_new_container(dir);
 	SplitNode *gp = target->parent;
-	p->split_dir = dir;
-	p->ratio = 0.5f;
+	int tidx = gp ? split_index_of(gp, target) : -1;
+
+	p->weight = gp ? target->weight : 1.0f;
 	p->parent = gp;
+	target->weight = 1.0f;
+	new_node->weight = 1.0f;
 	if (new_on_right) {
-		p->left = target;
-		p->right = new_node;
+		split_add_child_at(p, target, 0);
+		split_add_child_at(p, new_node, 1);
 	} else {
-		p->left = new_node;
-		p->right = target;
+		split_add_child_at(p, new_node, 0);
+		split_add_child_at(p, target, 1);
 	}
-	target->parent = p;
-	new_node->parent = p;
 	if (!gp)
 		*root = p;
-	else if (gp->left == target)
-		gp->left = p;
-	else
-		gp->right = p;
+	else if (tidx >= 0)
+		gp->children[tidx] = p;
 }
 
 static void
 split_insert(SplitNode **root, Client *c)
 {
-	SplitNode *leaf = ecalloc(1, sizeof(*leaf));
+	SplitNode *leaf = split_new_leaf(c);
 	SplitNode *target = NULL;
 	Client *fc;
-	int dir;
 
-	leaf->client = c;
 	if (!*root) {
-		*root = leaf;
+		*root = split_new_container(SPLIT_H);
+		split_add_child_at(*root, leaf, 0);
 		return;
 	}
 	wl_list_for_each(fc, &fstack, flink) {
@@ -2893,47 +2983,96 @@ split_insert(SplitNode **root, Client *c)
 	}
 	if (!target)
 		target = split_first_leaf(*root);
-
-	if (target->next_split != SPLIT_NONE) {
-		dir = target->next_split;
-		target->next_split = SPLIT_NONE;
-	} else if (target->parent) {
-		dir = target->parent->split_dir;
-	} else {
-		dir = SPLIT_H;
+	if (!target) {
+		split_add_child_at(*root, leaf, (*root)->nchildren);
+		return;
 	}
 
-	split_wrap_node(root, target, leaf, dir, 1);
+	if (target->next_split != SPLIT_NONE) {
+		int dir = target->next_split;
+		target->next_split = SPLIT_NONE;
+		if (target->parent && target->parent == *root && target->parent->nchildren == 1) {
+			target->parent->split_dir = dir;
+			leaf->weight = split_avg_weight(target->parent);
+			split_add_child_at(target->parent, leaf, 1);
+		} else {
+			split_wrap_node(root, target, leaf, dir, 1);
+		}
+		return;
+	}
+
+	if (!target->parent) {
+		split_wrap_node(root, target, leaf, SPLIT_H, 1);
+		return;
+	}
+
+	{
+		SplitNode *parent = target->parent;
+		int idx = split_index_of(parent, target);
+		leaf->weight = split_avg_weight(parent);
+		split_add_child_at(parent, leaf, idx + 1);
+	}
 }
 
 static void
 split_arrange_node(SplitNode *n, struct wlr_box box)
 {
+	int k, horiz, gap, total_span, avail, pos, used;
+	float total_weight = 0.0f, acc_weight = 0.0f;
+
 	n->box = box;
 	if (n->client) {
 		resize(n->client, box, 0);
 		return;
 	}
-	if (n->split_dir == SPLIT_H) {
-		int g = (box.width > (int)gappih + 2) ? (int)gappih : 0;
-		int avail = box.width - g;
-		int lw = (int)roundf(avail * n->ratio);
-		if (avail >= 2) {
-			if (lw < 1) lw = 1;
-			if (lw > avail - 1) lw = avail - 1;
+	k = n->nchildren;
+	if (k <= 0)
+		return;
+	if (k == 1) {
+		split_arrange_node(n->children[0], box);
+		return;
+	}
+
+	horiz = (n->split_dir == SPLIT_H);
+	gap = horiz ? (int)gappih : (int)gappiv;
+	total_span = horiz ? box.width : box.height;
+	if (total_span <= (k - 1) * gap + k)
+		gap = 0;
+	avail = total_span - (k - 1) * gap;
+
+	for (int i = 0; i < k; i++)
+		total_weight += (n->children[i]->weight > 0.0f) ? n->children[i]->weight : 1.0f;
+	if (total_weight <= 0.0f)
+		total_weight = (float)k;
+
+	pos = horiz ? box.x : box.y;
+	used = 0;
+	for (int i = 0; i < k; i++) {
+		float w = (n->children[i]->weight > 0.0f) ? n->children[i]->weight : 1.0f;
+		int child_sz;
+		if (i == k - 1) {
+			child_sz = avail - used;
+		} else {
+			int target_end;
+			int min_rem = k - 1 - i;
+			acc_weight += w;
+			target_end = (int)roundf((float)avail * (acc_weight / total_weight));
+			child_sz = target_end - used;
+			if (avail >= k) {
+				if (child_sz < 1)
+					child_sz = 1;
+				if (used + child_sz > avail - min_rem)
+					child_sz = avail - min_rem - used;
+			}
 		}
-		split_arrange_node(n->left, (struct wlr_box){box.x, box.y, lw, box.height});
-		split_arrange_node(n->right, (struct wlr_box){box.x + lw + g, box.y, avail - lw, box.height});
-	} else {
-		int g = (box.height > (int)gappiv + 2) ? (int)gappiv : 0;
-		int avail = box.height - g;
-		int lh = (int)roundf(avail * n->ratio);
-		if (avail >= 2) {
-			if (lh < 1) lh = 1;
-			if (lh > avail - 1) lh = avail - 1;
-		}
-		split_arrange_node(n->left, (struct wlr_box){box.x, box.y, box.width, lh});
-		split_arrange_node(n->right, (struct wlr_box){box.x, box.y + lh + g, box.width, avail - lh});
+		if (child_sz < 1)
+			child_sz = 1;
+		if (horiz)
+			split_arrange_node(n->children[i], (struct wlr_box){pos, box.y, child_sz, box.height});
+		else
+			split_arrange_node(n->children[i], (struct wlr_box){box.x, pos, box.width, child_sz});
+		used += child_sz;
+		pos += child_sz + gap;
 	}
 }
 
@@ -2984,8 +3123,14 @@ set_split_dir(int dir)
 	if (!sel || sel->isfloating || sel->isfullscreen)
 		return;
 	leaf = split_find_client(selmon->pertag->trees[selmon->pertag->curtag], sel);
-	if (leaf)
+	if (!leaf)
+		return;
+	if (leaf->parent && leaf->parent->nchildren == 1) {
+		leaf->parent->split_dir = dir;
+		leaf->next_split = SPLIT_NONE;
+	} else {
 		leaf->next_split = dir;
+	}
 }
 
 void
@@ -3124,7 +3269,7 @@ movedir(const Arg *arg)
 	Client *sel = focustop(selmon);
 	enum wlr_direction dir = arg->i;
 	SplitNode **root, *leaf, *cur, *p, *other;
-	int axis, want_right;
+	int axis, step, want_right, idx, saw_axis = 0;
 
 	if (!sel || sel->isfullscreen)
 		return;
@@ -3144,61 +3289,81 @@ movedir(const Arg *arg)
 		return;
 	}
 	if (selmon->lt[selmon->sellt]->arrange != swaysplit) {
-		int step = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
-		movestack(&(const Arg){.i = step});
+		int mstep = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
+		movestack(&(const Arg){.i = mstep});
 		return;
 	}
 
 	root = &selmon->pertag->trees[selmon->pertag->curtag];
 	leaf = split_find_client(*root, sel);
-	if (!leaf || *root == leaf)
+	if (!leaf || !leaf->parent || (*root == leaf->parent && (*root)->nchildren <= 1))
 		return;
 
 	axis = (dir == WLR_DIRECTION_LEFT || dir == WLR_DIRECTION_RIGHT) ? SPLIT_H : SPLIT_V;
-	want_right = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN);
+	step = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
+	want_right = (step > 0);
 
 	cur = leaf;
 	p = cur->parent;
 	while (p) {
-		if (p->split_dir == axis && ((want_right && cur == p->left) || (!want_right && cur == p->right)))
-			break;
+		if (p->split_dir == axis) {
+			saw_axis = 1;
+			idx = split_index_of(p, cur);
+			if (cur != leaf || (idx + step >= 0 && idx + step < p->nchildren))
+				break;
+		}
 		cur = p;
 		p = cur->parent;
 	}
 
 	if (!p) {
+		SplitNode *target_node;
+		if (saw_axis)
+			return;
 		split_detach(root, leaf);
-		split_wrap_node(root, *root, leaf, axis, want_right);
+		if (!*root) {
+			*root = split_new_container(axis);
+			split_add_child_at(*root, leaf, 0);
+			arrange(selmon);
+			return;
+		}
+		target_node = *root;
+		if (!target_node->client && target_node->nchildren == 1) {
+			SplitNode *only = target_node->children[0];
+			only->parent = NULL;
+			only->weight = 1.0f;
+			free(target_node->children);
+			free(target_node);
+			*root = only;
+			target_node = only;
+		}
+		split_wrap_node(root, target_node, leaf, axis, want_right);
 		arrange(selmon);
 		return;
 	}
 
-	other = want_right ? p->right : p->left;
-	if (cur == leaf && other->client) {
-		Client *tmp_c = leaf->client;
-		int tmp_ns = leaf->next_split;
-		leaf->client = other->client;
-		leaf->next_split = other->next_split;
-		other->client = tmp_c;
-		other->next_split = tmp_ns;
-	} else if (cur == leaf) {
-		int inner_dir = other->split_dir;
+	if (cur != leaf) {
+		int cur_idx = split_index_of(p, cur);
+		int insert_idx = want_right ? cur_idx + 1 : cur_idx;
 		split_detach(root, leaf);
-		split_wrap_node(root, other, leaf, inner_dir, !want_right);
-	} else if (leaf->parent->split_dir != axis) {
-		int on_left = (p->left == cur);
-		split_detach(root, leaf);
-		split_wrap_node(root, on_left ? p->left : p->right, leaf, axis, want_right);
-	} else if (other->client) {
-		Client *tmp_c = leaf->client;
-		int tmp_ns = leaf->next_split;
-		leaf->client = other->client;
-		leaf->next_split = other->next_split;
-		other->client = tmp_c;
-		other->next_split = tmp_ns;
+		leaf->weight = split_avg_weight(p);
+		split_add_child_at(p, leaf, insert_idx);
+		arrange(selmon);
+		return;
+	}
+
+	idx = split_index_of(p, leaf);
+	other = p->children[idx + step];
+	if (other->client) {
+		p->children[idx] = other;
+		p->children[idx + step] = leaf;
 	} else {
+		int insert_idx = (other->split_dir == axis)
+			? (want_right ? 0 : other->nchildren)
+			: 0;
 		split_detach(root, leaf);
-		split_wrap_node(root, other, leaf, axis, want_right);
+		leaf->weight = split_avg_weight(other);
+		split_add_child_at(other, leaf, insert_idx);
 	}
 	arrange(selmon);
 }
@@ -4488,30 +4653,48 @@ togglefullscreen(const Arg *arg)
 static int
 split_resize_axis(SplitNode *leaf, int axis, int delta_px)
 {
-	SplitNode *cur = leaf, *anc = leaf->parent;
-	int span;
-	float delta;
+	SplitNode *cur = leaf, *anc = leaf->parent, *sib;
+	int idx, k, g, span, avail;
+	float total_weight = 0.0f, dweight, pair_weight, min_weight, new_cur;
 
-	while (anc && anc->split_dir != axis) {
+	while (anc && (anc->split_dir != axis || anc->nchildren < 2)) {
 		cur = anc;
 		anc = cur->parent;
 	}
-	if (anc) {
-		int g = (axis == SPLIT_H) ? (int)gappih : (int)gappiv;
-		span = (axis == SPLIT_H) ? anc->box.width : anc->box.height;
-		if (span > g + 2)
-			span -= g;
-	} else {
-		span = 0;
-	}
-	if (!anc || span <= 0)
+	if (!anc)
 		return 0;
-	delta = (float)delta_px / (float)span;
-	anc->ratio += (cur == anc->left) ? delta : -delta;
-	if (anc->ratio < 0.05f)
-		anc->ratio = 0.05f;
-	if (anc->ratio > 0.95f)
-		anc->ratio = 0.95f;
+
+	idx = split_index_of(anc, cur);
+	k = anc->nchildren;
+	if (idx < 0 || k < 2)
+		return 0;
+	sib = (idx < k - 1) ? anc->children[idx + 1] : anc->children[idx - 1];
+
+	g = (axis == SPLIT_H) ? (int)gappih : (int)gappiv;
+	span = (axis == SPLIT_H) ? anc->box.width : anc->box.height;
+	avail = (span > (k - 1) * g + k) ? (span - (k - 1) * g) : span;
+	if (avail <= 0)
+		return 0;
+
+	for (int i = 0; i < k; i++)
+		total_weight += (anc->children[i]->weight > 0.0f) ? anc->children[i]->weight : 1.0f;
+	if (total_weight <= 0.0f)
+		return 0;
+
+	dweight = ((float)delta_px / (float)avail) * total_weight;
+	pair_weight = cur->weight + sib->weight;
+	min_weight = 0.05f * total_weight;
+	if (pair_weight <= 2.0f * min_weight)
+		min_weight = pair_weight * 0.1f;
+
+	new_cur = cur->weight + dweight;
+	if (new_cur < min_weight)
+		new_cur = min_weight;
+	if (new_cur > pair_weight - min_weight)
+		new_cur = pair_weight - min_weight;
+
+	cur->weight = new_cur;
+	sib->weight = pair_weight - new_cur;
 	return 1;
 }
 

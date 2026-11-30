@@ -1,5 +1,6 @@
---- a/client.h	2026-11-30 10:59:59.000000000 +0300
-+++ b/client.h	2026-11-30 15:00:28.030824435 +0300
+diff -ruN a/client.h b/client.h
+--- a/client.h	2026-09-20 12:59:13.000000000 +0300
++++ b/client.h	2026-12-01 01:22:47.162684590 +0300
 @@ -342,8 +342,27 @@
  client_set_border_color(Client *c, const float color[static 4])
  {
@@ -29,8 +30,9 @@
  }
  
  static inline void
---- a/config.def.h	2026-11-30 14:59:56.811266677 +0300
-+++ b/config.def.h	2026-11-30 15:00:28.030847354 +0300
+diff -ruN a/config.def.h b/config.def.h
+--- a/config.def.h	2026-09-20 12:59:13.000000000 +0300
++++ b/config.def.h	2026-12-01 01:22:47.163179122 +0300
 @@ -1,60 +1,157 @@
 -/* Taken from https://github.com/djpohly/dwl/issues/466 */
 +/* dwl 0.9 configuration (Sway-compatible patchset)
@@ -385,7 +387,7 @@
 +	{ MODKEY,                                 XKB_KEY_v,                 splitv,           {0} },
 +	{ MODKEY,                                 XKB_KEY_e,                 togglesplit,      {0} },
 +	{ MODKEY,                                 XKB_KEY_i,                 incnmaster,       {.i = +1} },
-+	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_i,                 incnmaster,       {.i = -1} },
++	{ MODKEY,                                 XKB_KEY_scedilla,          incnmaster,       {.i = -1} },
 +	{ MODKEY,                                 XKB_KEY_t,                 setlayout,        {.v = &layouts[0]} },
 +	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_t,                 setlayout,        {.v = &layouts[1]} },
 +	{ MODKEY,                                 XKB_KEY_s,                 setlayout,        {.v = &layouts[2]} },
@@ -496,8 +498,9 @@
 -	{ MODKEY, AxisDown, spawn, SHCMD("volume-down_EXAMPLE") },
 +	{ 0, 0, NULL, {0} },
  };
---- a/config.mk	2026-11-30 14:59:56.811377683 +0300
-+++ b/config.mk	2026-11-30 15:00:28.030863915 +0300
+diff -ruN a/config.mk b/config.mk
+--- a/config.mk	2026-09-20 12:59:13.000000000 +0300
++++ b/config.mk	2026-12-01 01:22:47.163671576 +0300
 @@ -1,4 +1,4 @@
 -_VERSION = 0.9-dev
 +_VERSION = 0.9-sway-compat
@@ -521,8 +524,9 @@
  
  # dwl itself only uses C99 features, but wlroots' headers use anonymous unions (C11).
  # To avoid warnings about them, we do not use -std=c99 and instead of using the
---- a/dwl.c
-+++ b/dwl.c
+diff -ruN a/dwl.c b/dwl.c
+--- a/dwl.c	2026-09-20 12:59:13.000000000 +0300
++++ b/dwl.c	2026-12-01 01:22:47.164196197 +0300
 @@ -1,20 +1,24 @@
  /*
   * See LICENSE file for copyright and license details.
@@ -809,7 +813,7 @@
  #ifdef XWAYLAND
  static void activatex11(struct wl_listener *listener, void *data);
  static void associatex11(struct wl_listener *listener, void *data);
-@@ -484,25 +574,292 @@
+@@ -484,25 +574,293 @@
  
  #include "ime.h"
  
@@ -818,12 +822,13 @@
 +struct SplitNode {
 +	int split_dir;
 +	int next_split;
-+	float ratio;
++	float weight;
 +	struct wlr_box box;
 +	Client *client;
-+	SplitNode *left;
-+	SplitNode *right;
 +	SplitNode *parent;
++	SplitNode **children;
++	int nchildren;
++	int capchildren;
 +};
 +
 +struct Pertag {
@@ -832,7 +837,7 @@
 +	float mfacts[TAGCOUNT + 1]; /* mfacts per tag */
 +	unsigned int sellts[TAGCOUNT + 1]; /* selected layouts */
 +	const Layout *ltidxs[TAGCOUNT + 1][2]; /* matrix of tags and layouts indexes  */
-+	SplitNode *trees[TAGCOUNT + 1]; /* binary split tree per tag */
++	SplitNode *trees[TAGCOUNT + 1]; /* Sway-style container tree per tag */
 +};
 +
 +#include "simple_scratchpad.h"
@@ -1106,7 +1111,7 @@
  	}
  
  	if (c->geom.x >= bbox->x + bbox->width)
-@@ -527,12 +884,15 @@
+@@ -527,12 +885,15 @@
  
  	appid = client_get_appid(c);
  	title = client_get_title(c);
@@ -1122,7 +1127,7 @@
  			i = 0;
  			wl_list_for_each(m, &mons, link) {
  				if (r->monitor == i++)
-@@ -550,7 +910,7 @@
+@@ -550,7 +911,7 @@
  {
  	Client *c;
  
@@ -1131,7 +1136,7 @@
  		return;
  
  	wl_list_for_each(c, &clients, link) {
-@@ -617,7 +977,7 @@
+@@ -617,7 +978,7 @@
  		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
  		ZWLR_LAYER_SHELL_V1_LAYER_TOP,
  	};
@@ -1140,7 +1145,7 @@
  		return;
  
  	/* Arrange exclusive surfaces from top->bottom */
-@@ -651,6 +1011,26 @@
+@@ -651,6 +1012,26 @@
  }
  
  void
@@ -1167,7 +1172,7 @@
  axisnotify(struct wl_listener *listener, void *data)
  {
  	/* This event is forwarded by the cursor when a pointer emits an axis event,
-@@ -688,6 +1068,7 @@
+@@ -688,6 +1069,7 @@
  	struct wlr_pointer_button_event *event = data;
  	struct wlr_keyboard *keyboard;
  	uint32_t mods;
@@ -1175,7 +1180,7 @@
  	Client *c = NULL;
  	LayerSurface *l = NULL;
  	const Button *b;
-@@ -703,7 +1084,7 @@
+@@ -703,7 +1085,7 @@
  
  		/* Change focus if the button was _pressed_ over a client
  		   or a layer surface with on-demand keyboard interactivity */
@@ -1184,7 +1189,7 @@
  		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
  			focusclient(c, 1);
  		} else if (l && l->layer_surface->current.keyboard_interactive) {
-@@ -720,6 +1101,14 @@
+@@ -720,6 +1102,14 @@
  				return;
  			}
  		}
@@ -1199,7 +1204,7 @@
  		break;
  	case WL_POINTER_BUTTON_STATE_RELEASED:
  		/* If you released any buttons, we exit interactive move/resize mode. */
-@@ -731,6 +1120,10 @@
+@@ -731,6 +1121,10 @@
  			/* Drop the window off on its new monitor */
  			selmon = xytomon(cursor->x, cursor->y);
  			setmon(grabc, selmon, 0);
@@ -1210,7 +1215,7 @@
  			grabc = NULL;
  			return;
  		}
-@@ -789,12 +1182,21 @@
+@@ -789,12 +1183,21 @@
  void
  cleanup(void)
  {
@@ -1232,7 +1237,7 @@
  	if (child_pid > 0) {
  		kill(-child_pid, SIGTERM);
  		waitpid(child_pid, NULL, 0);
-@@ -823,6 +1225,10 @@
+@@ -823,6 +1226,10 @@
  	LayerSurface *l, *tmp;
  	size_t i;
  
@@ -1243,7 +1248,7 @@
  	/* m->layers[i] are intentionally not unlinked */
  	for (i = 0; i < LENGTH(m->layers); i++) {
  		wl_list_for_each_safe(l, tmp, &m->layers[i], link)
-@@ -836,10 +1242,15 @@
+@@ -836,10 +1243,15 @@
  	if (m->lock_surface)
  		destroylocksurface(&m->destroy_lock_surface, NULL);
  	m->wlr_output->data = NULL;
@@ -1259,7 +1264,7 @@
  	wlr_scene_node_destroy(&m->fullscreen_bg->node);
  	free(m);
  }
-@@ -949,6 +1360,7 @@
+@@ -949,6 +1361,7 @@
  	}
  
  	arrangelayers(l->mon);
@@ -1267,7 +1272,7 @@
  }
  
  void
-@@ -1106,6 +1518,13 @@
+@@ -1106,6 +1519,13 @@
  	l->mon = layer_surface->output->data;
  	l->scene_layer = wlr_scene_layer_surface_v1_create(scene_layer, layer_surface);
  	l->scene = l->scene_layer->tree;
@@ -1281,7 +1286,7 @@
  	l->popups = surface->data = wlr_scene_tree_create(layer_surface->current.layer
  			< ZWLR_LAYER_SHELL_V1_LAYER_TOP ? layers[LyrTop] : scene_layer);
  	l->scene->node.data = l->popups->node.data = l;
-@@ -1119,13 +1538,21 @@
+@@ -1119,13 +1539,21 @@
  {
  	SessionLock *lock = wl_container_of(listener, lock, new_surface);
  	struct wlr_session_lock_surface_v1 *lock_surface = data;
@@ -1306,7 +1311,7 @@
  
  	LISTEN(&lock_surface->events.destroy, &m->destroy_lock_surface, destroylocksurface);
  
-@@ -1150,6 +1577,8 @@
+@@ -1150,6 +1578,8 @@
  	m = wlr_output->data = ecalloc(1, sizeof(*m));
  	m->wlr_output = wlr_output;
  
@@ -1315,7 +1320,7 @@
  	for (i = 0; i < LENGTH(m->layers); i++)
  		wl_list_init(&m->layers[i]);
  
-@@ -1189,6 +1618,18 @@
+@@ -1189,6 +1619,18 @@
  	wl_list_insert(&mons, &m->link);
  	printstatus();
  
@@ -1334,7 +1339,7 @@
  	/* The xdg-protocol specifies:
  	 *
  	 * If the fullscreened surface is not opaque, the compositor must make
-@@ -1225,6 +1666,8 @@
+@@ -1225,6 +1667,8 @@
  	c = toplevel->base->data = ecalloc(1, sizeof(*c));
  	c->surface.xdg = toplevel->base;
  	c->bw = borderpx;
@@ -1343,7 +1348,7 @@
  
  	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
  	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
-@@ -1405,17 +1848,27 @@
+@@ -1405,17 +1849,27 @@
  destroylocksurface(struct wl_listener *listener, void *data)
  {
  	Monitor *m = wl_container_of(listener, m, destroy_lock_surface);
@@ -1376,7 +1381,7 @@
  	} else if (!locked) {
  		focusclient(focustop(selmon), 1);
  	} else {
-@@ -1427,10 +1880,24 @@
+@@ -1427,10 +1881,24 @@
  destroynotify(struct wl_listener *listener, void *data)
  {
  	/* Called when the xdg_toplevel is destroyed. */
@@ -1402,7 +1407,7 @@
  #ifdef XWAYLAND
  	if (c->type != XDGShell) {
  		wl_list_remove(&c->activate.link);
-@@ -1491,7 +1958,7 @@
+@@ -1491,7 +1959,7 @@
  dirtomon(enum wlr_direction dir)
  {
  	struct wlr_output *next;
@@ -1411,7 +1416,7 @@
  		return selmon;
  	if ((next = wlr_output_layout_adjacent_output(output_layout,
  			dir, selmon->wlr_output, selmon->m.x, selmon->m.y)))
-@@ -1505,6 +1972,224 @@
+@@ -1505,6 +1973,224 @@
  }
  
  void
@@ -1636,7 +1641,7 @@
  focusclient(Client *c, int lift)
  {
  	struct wlr_surface *old = seat->keyboard_state.focused_surface;
-@@ -1540,8 +2225,12 @@
+@@ -1540,8 +2226,12 @@
  
  		/* Don't change border color if there is an exclusive focus or we are
  		 * handling a drag operation */
@@ -1650,7 +1655,7 @@
  	}
  
  	/* If an overlay is focused, don't focus or activate the client,
-@@ -1556,8 +2245,11 @@
+@@ -1556,8 +2246,11 @@
  
  	if (focused_client && focused_client != c && !(c && client_is_unmanaged(c))) {
  		struct wlr_surface *s = client_surface(focused_client);
@@ -1662,7 +1667,7 @@
  		if (s && s->mapped)
  			client_activate_surface(s, 0);
  		focused_client = NULL;
-@@ -1673,10 +2365,24 @@
+@@ -1673,10 +2366,24 @@
  void
  handlesig(int signo)
  {
@@ -1690,7 +1695,7 @@
  }
  
  void
-@@ -1684,7 +2390,7 @@
+@@ -1684,7 +2391,7 @@
  {
  	if (!arg || !selmon)
  		return;
@@ -1699,7 +1704,7 @@
  	arrange(selmon);
  }
  
-@@ -1727,6 +2433,10 @@
+@@ -1727,6 +2434,10 @@
  	 * processing.
  	 */
  	const Key *k;
@@ -1710,7 +1715,7 @@
  	for (k = keys; k < END(keys); k++) {
  		if (CLEANMASK(mods) == CLEANMASK(k->mod) && sym == k->keysym && k->func)
  			return k;
-@@ -1734,6 +2444,33 @@
+@@ -1734,6 +2445,33 @@
  	return NULL;
  }
  
@@ -1744,7 +1749,7 @@
  void
  keypress(struct wl_listener *listener, void *data)
  {
-@@ -1756,11 +2493,12 @@
+@@ -1756,11 +2494,12 @@
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
  
@@ -1761,7 +1766,7 @@
  			if (key) {
  				consumed[event->keycode] = 1;
  				key->func(&key->arg);
-@@ -1817,7 +2555,9 @@
+@@ -1817,7 +2556,9 @@
  			1000 / group->wlr_group->keyboard.repeat_info.rate);
  
  	for (int i = 0; i < 2; i++) {
@@ -1772,7 +1777,7 @@
  		if (key) {
  			key->func(&key->arg);
  			break;
-@@ -1889,6 +2629,7 @@
+@@ -1889,6 +2630,7 @@
  		/* Unmanaged clients always are floating */
  		wlr_scene_node_reparent(&c->scene->node, layers[LyrUnmanaged]);
  		wlr_scene_node_set_position(&c->scene->node, c->geom.x, c->geom.y);
@@ -1780,7 +1785,7 @@
  		if (client_wants_focus(c)) {
  			focusclient(c, 1);
  			exclusive_focus = c;
-@@ -1901,10 +2642,18 @@
+@@ -1901,10 +2643,18 @@
  				c->isurgent ? urgentcolor : bordercolor);
  		c->border[i]->node.data = c;
  	}
@@ -1801,7 +1806,7 @@
  
  	/* Insert this client into client lists. */
  	wl_list_insert(&clients, &c->link);
-@@ -1932,6 +2681,8 @@
+@@ -1932,6 +2682,8 @@
  	} else {
  		applyrules(c);
  	}
@@ -1810,17 +1815,82 @@
  	printstatus();
  
  unset_fullscreen:
-@@ -1978,6 +2729,522 @@
+@@ -1978,6 +2730,686 @@
  		wlr_scene_node_raise_to_top(&c->scene->node);
  }
  
++static SplitNode *
++split_new_leaf(Client *c)
++{
++	SplitNode *n = ecalloc(1, sizeof(*n));
++	n->split_dir = SPLIT_NONE;
++	n->weight = 1.0f;
++	n->client = c;
++	return n;
++}
++
++static SplitNode *
++split_new_container(int dir)
++{
++	SplitNode *n = ecalloc(1, sizeof(*n));
++	n->split_dir = dir;
++	n->weight = 1.0f;
++	return n;
++}
++
++static int
++split_index_of(SplitNode *parent, SplitNode *child)
++{
++	if (!parent || !child)
++		return -1;
++	for (int i = 0; i < parent->nchildren; i++) {
++		if (parent->children[i] == child)
++			return i;
++	}
++	return -1;
++}
++
++static float
++split_avg_weight(SplitNode *parent)
++{
++	float sum = 0.0f;
++	if (!parent || parent->nchildren <= 0)
++		return 1.0f;
++	for (int i = 0; i < parent->nchildren; i++)
++		sum += parent->children[i]->weight;
++	return (sum > 0.0f) ? (sum / (float)parent->nchildren) : 1.0f;
++}
++
++static void
++split_add_child_at(SplitNode *parent, SplitNode *child, int idx)
++{
++	if (idx < 0)
++		idx = 0;
++	if (idx > parent->nchildren)
++		idx = parent->nchildren;
++	if (parent->nchildren >= parent->capchildren) {
++		int newcap = parent->capchildren ? parent->capchildren * 2 : 4;
++		SplitNode **arr = realloc(parent->children, (size_t)newcap * sizeof(*arr));
++		if (!arr)
++			die("realloc:");
++		parent->children = arr;
++		parent->capchildren = newcap;
++	}
++	for (int i = parent->nchildren; i > idx; i--)
++		parent->children[i] = parent->children[i - 1];
++	parent->children[idx] = child;
++	parent->nchildren++;
++	child->parent = parent;
++}
++
 +static void
 +split_free_tree(SplitNode *n)
 +{
 +	if (!n)
 +		return;
-+	split_free_tree(n->left);
-+	split_free_tree(n->right);
++	for (int i = 0; i < n->nchildren; i++)
++		split_free_tree(n->children[i]);
++	free(n->children);
 +	free(n);
 +}
 +
@@ -1834,14 +1904,18 @@
 +		return n;
 +	if (n->client)
 +		return NULL;
-+	found = split_find_client(n->left, c);
-+	return found ? found : split_find_client(n->right, c);
++	for (int i = 0; i < n->nchildren; i++) {
++		found = split_find_client(n->children[i], c);
++		if (found)
++			return found;
++	}
++	return NULL;
 +}
 +
 +static SplitNode *
 +split_filter_node(SplitNode *n, Monitor *m, Client *remove_c)
 +{
-+	SplitNode *keep;
++	int write = 0;
 +	if (!n)
 +		return NULL;
 +	if (n->client) {
@@ -1850,29 +1924,31 @@
 +			: (VISIBLEON(n->client, m) && !n->client->isfloating && !n->client->isfullscreen);
 +		if (keep_leaf)
 +			return n;
++		free(n->children);
 +		free(n);
 +		return NULL;
 +	}
-+	n->left = split_filter_node(n->left, m, remove_c);
-+	n->right = split_filter_node(n->right, m, remove_c);
-+	if (!n->left && !n->right) {
++	for (int i = 0; i < n->nchildren; i++) {
++		SplitNode *child = split_filter_node(n->children[i], m, remove_c);
++		if (child) {
++			child->parent = n;
++			n->children[write++] = child;
++		}
++	}
++	n->nchildren = write;
++	if (n->nchildren == 0) {
++		free(n->children);
 +		free(n);
 +		return NULL;
 +	}
-+	if (!n->left) {
-+		keep = n->right;
++	if (n->nchildren == 1 && (n->parent != NULL || !n->children[0]->client)) {
++		SplitNode *keep = n->children[0];
 +		keep->parent = n->parent;
++		keep->weight = n->parent ? n->weight : 1.0f;
++		free(n->children);
 +		free(n);
 +		return keep;
 +	}
-+	if (!n->right) {
-+		keep = n->left;
-+		keep->parent = n->parent;
-+		free(n);
-+		return keep;
-+	}
-+	n->left->parent = n;
-+	n->right->parent = n;
 +	return n;
 +}
 +
@@ -1906,68 +1982,86 @@
 +split_detach(SplitNode **root, SplitNode *leaf)
 +{
 +	SplitNode *p = leaf->parent;
-+	SplitNode *sib, *gp;
++	int idx;
 +	if (!p) {
 +		*root = NULL;
 +		return;
 +	}
-+	sib = (p->left == leaf) ? p->right : p->left;
-+	gp = p->parent;
-+	sib->parent = gp;
-+	if (!gp)
-+		*root = sib;
-+	else if (gp->left == p)
-+		gp->left = sib;
-+	else
-+		gp->right = sib;
-+	free(p);
++	idx = split_index_of(p, leaf);
++	if (idx >= 0) {
++		for (int i = idx; i < p->nchildren - 1; i++)
++			p->children[i] = p->children[i + 1];
++		p->nchildren--;
++	}
 +	leaf->parent = NULL;
++
++	if (p->nchildren == 0) {
++		if (p == *root)
++			*root = NULL;
++		free(p->children);
++		free(p);
++		return;
++	}
++	if (p->nchildren == 1 && (p->parent != NULL || !p->children[0]->client)) {
++		SplitNode *sib = p->children[0];
++		SplitNode *gp = p->parent;
++		sib->parent = gp;
++		if (!gp) {
++			sib->weight = 1.0f;
++			*root = sib;
++		} else {
++			int pidx = split_index_of(gp, p);
++			sib->weight = p->weight;
++			if (pidx >= 0)
++				gp->children[pidx] = sib;
++		}
++		free(p->children);
++		free(p);
++	}
 +}
 +
 +static SplitNode *
 +split_first_leaf(SplitNode *n)
 +{
 +	while (n && !n->client)
-+		n = n->left;
++		n = (n->nchildren > 0) ? n->children[0] : NULL;
 +	return n;
 +}
 +
 +static void
 +split_wrap_node(SplitNode **root, SplitNode *target, SplitNode *new_node, int dir, int new_on_right)
 +{
-+	SplitNode *p = ecalloc(1, sizeof(*p));
++	SplitNode *p = split_new_container(dir);
 +	SplitNode *gp = target->parent;
-+	p->split_dir = dir;
-+	p->ratio = 0.5f;
++	int tidx = gp ? split_index_of(gp, target) : -1;
++
++	p->weight = gp ? target->weight : 1.0f;
 +	p->parent = gp;
++	target->weight = 1.0f;
++	new_node->weight = 1.0f;
 +	if (new_on_right) {
-+		p->left = target;
-+		p->right = new_node;
++		split_add_child_at(p, target, 0);
++		split_add_child_at(p, new_node, 1);
 +	} else {
-+		p->left = new_node;
-+		p->right = target;
++		split_add_child_at(p, new_node, 0);
++		split_add_child_at(p, target, 1);
 +	}
-+	target->parent = p;
-+	new_node->parent = p;
 +	if (!gp)
 +		*root = p;
-+	else if (gp->left == target)
-+		gp->left = p;
-+	else
-+		gp->right = p;
++	else if (tidx >= 0)
++		gp->children[tidx] = p;
 +}
 +
 +static void
 +split_insert(SplitNode **root, Client *c)
 +{
-+	SplitNode *leaf = ecalloc(1, sizeof(*leaf));
++	SplitNode *leaf = split_new_leaf(c);
 +	SplitNode *target = NULL;
 +	Client *fc;
-+	int dir;
 +
-+	leaf->client = c;
 +	if (!*root) {
-+		*root = leaf;
++		*root = split_new_container(SPLIT_H);
++		split_add_child_at(*root, leaf, 0);
 +		return;
 +	}
 +	wl_list_for_each(fc, &fstack, flink) {
@@ -1978,47 +2072,96 @@
 +	}
 +	if (!target)
 +		target = split_first_leaf(*root);
-+
-+	if (target->next_split != SPLIT_NONE) {
-+		dir = target->next_split;
-+		target->next_split = SPLIT_NONE;
-+	} else if (target->parent) {
-+		dir = target->parent->split_dir;
-+	} else {
-+		dir = SPLIT_H;
++	if (!target) {
++		split_add_child_at(*root, leaf, (*root)->nchildren);
++		return;
 +	}
 +
-+	split_wrap_node(root, target, leaf, dir, 1);
++	if (target->next_split != SPLIT_NONE) {
++		int dir = target->next_split;
++		target->next_split = SPLIT_NONE;
++		if (target->parent && target->parent == *root && target->parent->nchildren == 1) {
++			target->parent->split_dir = dir;
++			leaf->weight = split_avg_weight(target->parent);
++			split_add_child_at(target->parent, leaf, 1);
++		} else {
++			split_wrap_node(root, target, leaf, dir, 1);
++		}
++		return;
++	}
++
++	if (!target->parent) {
++		split_wrap_node(root, target, leaf, SPLIT_H, 1);
++		return;
++	}
++
++	{
++		SplitNode *parent = target->parent;
++		int idx = split_index_of(parent, target);
++		leaf->weight = split_avg_weight(parent);
++		split_add_child_at(parent, leaf, idx + 1);
++	}
 +}
 +
 +static void
 +split_arrange_node(SplitNode *n, struct wlr_box box)
 +{
++	int k, horiz, gap, total_span, avail, pos, used;
++	float total_weight = 0.0f, acc_weight = 0.0f;
++
 +	n->box = box;
 +	if (n->client) {
 +		resize(n->client, box, 0);
 +		return;
 +	}
-+	if (n->split_dir == SPLIT_H) {
-+		int g = (box.width > (int)gappih + 2) ? (int)gappih : 0;
-+		int avail = box.width - g;
-+		int lw = (int)roundf(avail * n->ratio);
-+		if (avail >= 2) {
-+			if (lw < 1) lw = 1;
-+			if (lw > avail - 1) lw = avail - 1;
++	k = n->nchildren;
++	if (k <= 0)
++		return;
++	if (k == 1) {
++		split_arrange_node(n->children[0], box);
++		return;
++	}
++
++	horiz = (n->split_dir == SPLIT_H);
++	gap = horiz ? (int)gappih : (int)gappiv;
++	total_span = horiz ? box.width : box.height;
++	if (total_span <= (k - 1) * gap + k)
++		gap = 0;
++	avail = total_span - (k - 1) * gap;
++
++	for (int i = 0; i < k; i++)
++		total_weight += (n->children[i]->weight > 0.0f) ? n->children[i]->weight : 1.0f;
++	if (total_weight <= 0.0f)
++		total_weight = (float)k;
++
++	pos = horiz ? box.x : box.y;
++	used = 0;
++	for (int i = 0; i < k; i++) {
++		float w = (n->children[i]->weight > 0.0f) ? n->children[i]->weight : 1.0f;
++		int child_sz;
++		if (i == k - 1) {
++			child_sz = avail - used;
++		} else {
++			int target_end;
++			int min_rem = k - 1 - i;
++			acc_weight += w;
++			target_end = (int)roundf((float)avail * (acc_weight / total_weight));
++			child_sz = target_end - used;
++			if (avail >= k) {
++				if (child_sz < 1)
++					child_sz = 1;
++				if (used + child_sz > avail - min_rem)
++					child_sz = avail - min_rem - used;
++			}
 +		}
-+		split_arrange_node(n->left, (struct wlr_box){box.x, box.y, lw, box.height});
-+		split_arrange_node(n->right, (struct wlr_box){box.x + lw + g, box.y, avail - lw, box.height});
-+	} else {
-+		int g = (box.height > (int)gappiv + 2) ? (int)gappiv : 0;
-+		int avail = box.height - g;
-+		int lh = (int)roundf(avail * n->ratio);
-+		if (avail >= 2) {
-+			if (lh < 1) lh = 1;
-+			if (lh > avail - 1) lh = avail - 1;
-+		}
-+		split_arrange_node(n->left, (struct wlr_box){box.x, box.y, box.width, lh});
-+		split_arrange_node(n->right, (struct wlr_box){box.x, box.y + lh + g, box.width, avail - lh});
++		if (child_sz < 1)
++			child_sz = 1;
++		if (horiz)
++			split_arrange_node(n->children[i], (struct wlr_box){pos, box.y, child_sz, box.height});
++		else
++			split_arrange_node(n->children[i], (struct wlr_box){box.x, pos, box.width, child_sz});
++		used += child_sz;
++		pos += child_sz + gap;
 +	}
 +}
 +
@@ -2069,8 +2212,14 @@
 +	if (!sel || sel->isfloating || sel->isfullscreen)
 +		return;
 +	leaf = split_find_client(selmon->pertag->trees[selmon->pertag->curtag], sel);
-+	if (leaf)
++	if (!leaf)
++		return;
++	if (leaf->parent && leaf->parent->nchildren == 1) {
++		leaf->parent->split_dir = dir;
++		leaf->next_split = SPLIT_NONE;
++	} else {
 +		leaf->next_split = dir;
++	}
 +}
 +
 +void
@@ -2209,7 +2358,7 @@
 +	Client *sel = focustop(selmon);
 +	enum wlr_direction dir = arg->i;
 +	SplitNode **root, *leaf, *cur, *p, *other;
-+	int axis, want_right;
++	int axis, step, want_right, idx, saw_axis = 0;
 +
 +	if (!sel || sel->isfullscreen)
 +		return;
@@ -2229,61 +2378,81 @@
 +		return;
 +	}
 +	if (selmon->lt[selmon->sellt]->arrange != swaysplit) {
-+		int step = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
-+		movestack(&(const Arg){.i = step});
++		int mstep = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
++		movestack(&(const Arg){.i = mstep});
 +		return;
 +	}
 +
 +	root = &selmon->pertag->trees[selmon->pertag->curtag];
 +	leaf = split_find_client(*root, sel);
-+	if (!leaf || *root == leaf)
++	if (!leaf || !leaf->parent || (*root == leaf->parent && (*root)->nchildren <= 1))
 +		return;
 +
 +	axis = (dir == WLR_DIRECTION_LEFT || dir == WLR_DIRECTION_RIGHT) ? SPLIT_H : SPLIT_V;
-+	want_right = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN);
++	step = (dir == WLR_DIRECTION_RIGHT || dir == WLR_DIRECTION_DOWN) ? 1 : -1;
++	want_right = (step > 0);
 +
 +	cur = leaf;
 +	p = cur->parent;
 +	while (p) {
-+		if (p->split_dir == axis && ((want_right && cur == p->left) || (!want_right && cur == p->right)))
-+			break;
++		if (p->split_dir == axis) {
++			saw_axis = 1;
++			idx = split_index_of(p, cur);
++			if (cur != leaf || (idx + step >= 0 && idx + step < p->nchildren))
++				break;
++		}
 +		cur = p;
 +		p = cur->parent;
 +	}
 +
 +	if (!p) {
++		SplitNode *target_node;
++		if (saw_axis)
++			return;
 +		split_detach(root, leaf);
-+		split_wrap_node(root, *root, leaf, axis, want_right);
++		if (!*root) {
++			*root = split_new_container(axis);
++			split_add_child_at(*root, leaf, 0);
++			arrange(selmon);
++			return;
++		}
++		target_node = *root;
++		if (!target_node->client && target_node->nchildren == 1) {
++			SplitNode *only = target_node->children[0];
++			only->parent = NULL;
++			only->weight = 1.0f;
++			free(target_node->children);
++			free(target_node);
++			*root = only;
++			target_node = only;
++		}
++		split_wrap_node(root, target_node, leaf, axis, want_right);
 +		arrange(selmon);
 +		return;
 +	}
 +
-+	other = want_right ? p->right : p->left;
-+	if (cur == leaf && other->client) {
-+		Client *tmp_c = leaf->client;
-+		int tmp_ns = leaf->next_split;
-+		leaf->client = other->client;
-+		leaf->next_split = other->next_split;
-+		other->client = tmp_c;
-+		other->next_split = tmp_ns;
-+	} else if (cur == leaf) {
-+		int inner_dir = other->split_dir;
++	if (cur != leaf) {
++		int cur_idx = split_index_of(p, cur);
++		int insert_idx = want_right ? cur_idx + 1 : cur_idx;
 +		split_detach(root, leaf);
-+		split_wrap_node(root, other, leaf, inner_dir, !want_right);
-+	} else if (leaf->parent->split_dir != axis) {
-+		int on_left = (p->left == cur);
-+		split_detach(root, leaf);
-+		split_wrap_node(root, on_left ? p->left : p->right, leaf, axis, want_right);
-+	} else if (other->client) {
-+		Client *tmp_c = leaf->client;
-+		int tmp_ns = leaf->next_split;
-+		leaf->client = other->client;
-+		leaf->next_split = other->next_split;
-+		other->client = tmp_c;
-+		other->next_split = tmp_ns;
++		leaf->weight = split_avg_weight(p);
++		split_add_child_at(p, leaf, insert_idx);
++		arrange(selmon);
++		return;
++	}
++
++	idx = split_index_of(p, leaf);
++	other = p->children[idx + step];
++	if (other->client) {
++		p->children[idx] = other;
++		p->children[idx + step] = leaf;
 +	} else {
++		int insert_idx = (other->split_dir == axis)
++			? (want_right ? 0 : other->nchildren)
++			: 0;
 +		split_detach(root, leaf);
-+		split_wrap_node(root, other, leaf, axis, want_right);
++		leaf->weight = split_avg_weight(other);
++		split_add_child_at(other, leaf, insert_idx);
 +	}
 +	arrange(selmon);
 +}
@@ -2333,7 +2502,7 @@
  void
  motionabsolute(struct wl_listener *listener, void *data)
  {
-@@ -2034,7 +3301,7 @@
+@@ -2034,7 +3466,7 @@
  			toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
  			if (c && active_constraint->surface == seat->pointer_state.focused_surface) {
  				sx = cursor->x - c->geom.x - c->bw;
@@ -2342,7 +2511,7 @@
  				if (wlr_region_confine(&active_constraint->region, sx, sy,
  						sx + dx, sy + dy, &sx_confined, &sy_confined)) {
  					dx = sx_confined - sx;
-@@ -2058,24 +3325,53 @@
+@@ -2058,24 +3490,53 @@
  	wlr_scene_node_set_position(&drag_icon->node, (int)round(cursor->x), (int)round(cursor->y));
  
  	/* If we are currently grabbing the mouse, handle and return */
@@ -2408,7 +2577,7 @@
  		return;
  	}
  
-@@ -2121,12 +3417,19 @@
+@@ -2121,12 +3582,19 @@
  		wlr_cursor_set_xcursor(cursor, cursor_mgr, "all-scroll");
  		break;
  	case CurResize:
@@ -2434,7 +2603,7 @@
  		break;
  	}
  }
-@@ -2226,10 +3529,11 @@
+@@ -2226,10 +3694,11 @@
  {
  	struct timespec now;
  
@@ -2448,7 +2617,7 @@
  			focusclient(NULL, 0);
  			client_notify_enter(l->layer_surface->surface, wlr_seat_get_keyboard(seat));
  		}
-@@ -2257,38 +3561,9 @@
+@@ -2257,38 +3726,9 @@
  printstatus(void)
  {
  	Monitor *m = NULL;
@@ -2489,7 +2658,7 @@
  }
  
  void
-@@ -2298,7 +3573,7 @@
+@@ -2298,7 +3738,7 @@
  	struct wlr_output_state state = {0};
  	Monitor *m = event->output->data;
  
@@ -2498,7 +2667,7 @@
  		return;
  
  	m->gamma_lut_changed = 1; /* Reapply gamma LUT when re-enabling the output */
-@@ -2327,6 +3602,7 @@
+@@ -2327,6 +3767,7 @@
  		return;
  	}
  
@@ -2506,7 +2675,7 @@
  	wlr_scene_output_commit(m->scene_output, NULL);
  	clock_gettime(CLOCK_MONOTONIC, &now);
  	wlr_scene_output_send_frame_done(m->scene_output, &now);
-@@ -2361,11 +3637,130 @@
+@@ -2361,11 +3802,130 @@
  	updatemons(NULL, NULL);
  }
  
@@ -2637,7 +2806,7 @@
  
  	if (!c->mon || !client_surface(c)->mapped)
  		return;
-@@ -2376,9 +3771,17 @@
+@@ -2376,9 +3936,17 @@
  	c->geom = geo;
  	applybounds(c, bbox);
  
@@ -2657,7 +2826,7 @@
  	wlr_scene_rect_set_size(c->border[0], c->geom.width, c->bw);
  	wlr_scene_rect_set_size(c->border[1], c->geom.width, c->bw);
  	wlr_scene_rect_set_size(c->border[2], c->bw, c->geom.height - 2 * c->bw);
-@@ -2387,9 +3790,11 @@
+@@ -2387,9 +3955,11 @@
  	wlr_scene_node_set_position(&c->border[2]->node, 0, c->bw);
  	wlr_scene_node_set_position(&c->border[3]->node, c->geom.width - c->bw, c->bw);
  
@@ -2670,7 +2839,7 @@
  }
  
  void
-@@ -2406,7 +3811,8 @@
+@@ -2406,7 +3976,8 @@
  	if (!wlr_backend_start(backend))
  		die("startup: backend_start");
  
@@ -2680,7 +2849,7 @@
  	if (startup_cmd) {
  		int piperw[2];
  		if (pipe(piperw) < 0)
-@@ -2490,15 +3896,63 @@
+@@ -2490,15 +4061,63 @@
  void
  setfloating(Client *c, int floating)
  {
@@ -2745,7 +2914,7 @@
  	printstatus();
  }
  
-@@ -2521,6 +3975,9 @@
+@@ -2521,6 +4140,9 @@
  		 * client positions are set by the user and cannot be recalculated */
  		resize(c, c->prev, 0);
  	}
@@ -2755,7 +2924,7 @@
  	arrange(c->mon);
  	printstatus();
  }
-@@ -2528,13 +3985,22 @@
+@@ -2528,13 +4150,22 @@
  void
  setlayout(const Arg *arg)
  {
@@ -2780,7 +2949,7 @@
  	arrange(selmon);
  	printstatus();
  }
-@@ -2550,7 +4016,7 @@
+@@ -2550,7 +4181,7 @@
  	f = arg->f < 1.0f ? arg->f + selmon->mfact : arg->f - 1.0f;
  	if (f < 0.1 || f > 0.9)
  		return;
@@ -2789,7 +2958,7 @@
  	arrange(selmon);
  }
  
-@@ -2568,9 +4034,27 @@
+@@ -2568,9 +4199,27 @@
  	if (oldmon)
  		arrange(oldmon);
  	if (m) {
@@ -2818,7 +2987,7 @@
  		setfullscreen(c, c->isfullscreen); /* This will call arrange(c->mon) */
  		setfloating(c, c->isfloating);
  	}
-@@ -2625,6 +4109,23 @@
+@@ -2625,6 +4274,23 @@
  
  	/* Initialize the scene graph used to lay out windows */
  	scene = wlr_scene_create();
@@ -2842,7 +3011,7 @@
  	root_bg = wlr_scene_rect_create(&scene->tree, 0, 0, rootcolor);
  	for (i = 0; i < NUM_LAYERS; i++)
  		layers[i] = wlr_scene_tree_create(&scene->tree);
-@@ -2635,8 +4136,13 @@
+@@ -2635,8 +4301,13 @@
  	 * can also specify a renderer using the WLR_RENDERER env var.
  	 * The renderer is responsible for defining the various pixel formats it
  	 * supports for shared memory, this configures that for clients. */
@@ -2856,7 +3025,7 @@
  	wl_signal_add(&drw->events.lost, &gpu_reset);
  
  	/* Create shm, drm and linux_dmabuf interfaces by ourselves.
-@@ -2714,6 +4220,11 @@
+@@ -2714,6 +4385,11 @@
  	 */
  	wl_list_init(&clients);
  	wl_list_init(&fstack);
@@ -2868,7 +3037,7 @@
  
  	xdg_shell = wlr_xdg_shell_create(dpy, 6);
  	wl_signal_add(&xdg_shell->events.new_toplevel, &new_xdg_toplevel);
-@@ -2762,8 +4273,12 @@
+@@ -2762,8 +4438,12 @@
  	 * Xcursor themes to source cursor images from and makes sure that cursor
  	 * images are available at all scale factors on the screen (necessary for
  	 * HiDPI support). Scaled cursors will be loaded with each output. */
@@ -2883,7 +3052,7 @@
  
  	/*
  	 * wlr_cursor *only* displays an image on screen. It does not move around
-@@ -2816,6 +4331,10 @@
+@@ -2816,6 +4496,10 @@
  	text_input_manager = wlr_text_input_manager_v3_create(dpy);
  	input_method_relay = input_method_relay_create();
  
@@ -2894,7 +3063,7 @@
  	/* Make sure XWayland clients don't connect to the parent X server,
  	 * e.g when running in the x11 backend or the wayland backend and the
  	 * compositor has Xwayland support */
-@@ -2882,8 +4401,12 @@
+@@ -2882,8 +4566,12 @@
  void
  tile(Monitor *m)
  {
@@ -2909,7 +3078,7 @@
  	Client *c;
  
  	wl_list_for_each(c, &clients, link)
-@@ -2892,28 +4415,60 @@
+@@ -2892,28 +4580,60 @@
  	if (n == 0)
  		return;
  
@@ -2981,37 +3150,55 @@
  togglefloating(const Arg *arg)
  {
  	Client *sel = focustop(selmon);
-@@ -2930,6 +4485,78 @@
+@@ -2930,6 +4650,96 @@
  		setfullscreen(sel, !sel->isfullscreen);
  }
  
 +static int
 +split_resize_axis(SplitNode *leaf, int axis, int delta_px)
 +{
-+	SplitNode *cur = leaf, *anc = leaf->parent;
-+	int span;
-+	float delta;
++	SplitNode *cur = leaf, *anc = leaf->parent, *sib;
++	int idx, k, g, span, avail;
++	float total_weight = 0.0f, dweight, pair_weight, min_weight, new_cur;
 +
-+	while (anc && anc->split_dir != axis) {
++	while (anc && (anc->split_dir != axis || anc->nchildren < 2)) {
 +		cur = anc;
 +		anc = cur->parent;
 +	}
-+	if (anc) {
-+		int g = (axis == SPLIT_H) ? (int)gappih : (int)gappiv;
-+		span = (axis == SPLIT_H) ? anc->box.width : anc->box.height;
-+		if (span > g + 2)
-+			span -= g;
-+	} else {
-+		span = 0;
-+	}
-+	if (!anc || span <= 0)
++	if (!anc)
 +		return 0;
-+	delta = (float)delta_px / (float)span;
-+	anc->ratio += (cur == anc->left) ? delta : -delta;
-+	if (anc->ratio < 0.05f)
-+		anc->ratio = 0.05f;
-+	if (anc->ratio > 0.95f)
-+		anc->ratio = 0.95f;
++
++	idx = split_index_of(anc, cur);
++	k = anc->nchildren;
++	if (idx < 0 || k < 2)
++		return 0;
++	sib = (idx < k - 1) ? anc->children[idx + 1] : anc->children[idx - 1];
++
++	g = (axis == SPLIT_H) ? (int)gappih : (int)gappiv;
++	span = (axis == SPLIT_H) ? anc->box.width : anc->box.height;
++	avail = (span > (k - 1) * g + k) ? (span - (k - 1) * g) : span;
++	if (avail <= 0)
++		return 0;
++
++	for (int i = 0; i < k; i++)
++		total_weight += (anc->children[i]->weight > 0.0f) ? anc->children[i]->weight : 1.0f;
++	if (total_weight <= 0.0f)
++		return 0;
++
++	dweight = ((float)delta_px / (float)avail) * total_weight;
++	pair_weight = cur->weight + sib->weight;
++	min_weight = 0.05f * total_weight;
++	if (pair_weight <= 2.0f * min_weight)
++		min_weight = pair_weight * 0.1f;
++
++	new_cur = cur->weight + dweight;
++	if (new_cur < min_weight)
++		new_cur = min_weight;
++	if (new_cur > pair_weight - min_weight)
++		new_cur = pair_weight - min_weight;
++
++	cur->weight = new_cur;
++	sib->weight = pair_weight - new_cur;
 +	return 1;
 +}
 +
@@ -3060,7 +3247,7 @@
  void
  toggletag(const Arg *arg)
  {
-@@ -2948,9 +4575,29 @@
+@@ -2948,9 +4758,29 @@
  toggleview(const Arg *arg)
  {
  	uint32_t newtagset;
@@ -3090,7 +3277,7 @@
  	selmon->tagset[selmon->seltags] = newtagset;
  	focusclient(focustop(selmon), 1);
  	arrange(selmon);
-@@ -2999,6 +4646,7 @@
+@@ -2999,6 +4829,7 @@
  		}
  	} else {
  		wl_list_remove(&c->link);
@@ -3098,7 +3285,7 @@
  		setmon(c, NULL, 0);
  		wl_list_remove(&c->flink);
  	}
-@@ -3018,6 +4666,12 @@
+@@ -3018,6 +4849,12 @@
  	c->image_capture_scene = NULL;
  	c->image_capture_source = NULL;
  	wlr_scene_node_destroy(&c->scene->node);
@@ -3111,7 +3298,7 @@
  	client_surface(c)->data = NULL;
  	printstatus();
  	motionnotify(0, NULL, 0, 0, 0, 0);
-@@ -3085,8 +4739,10 @@
+@@ -3085,8 +4922,10 @@
  
  		if (m->lock_surface) {
  			struct wlr_scene_tree *scene_tree = m->lock_surface->surface->data;
@@ -3124,7 +3311,7 @@
  		}
  
  		/* Calculate the effective monitor geometry to use for clients */
-@@ -3136,6 +4792,7 @@
+@@ -3136,6 +4975,7 @@
  updatetitle(struct wl_listener *listener, void *data)
  {
  	Client *c = wl_container_of(listener, c, set_title);
@@ -3132,7 +3319,7 @@
  	if (c == focustop(c->mon))
  		printstatus();
  
-@@ -3161,18 +4818,42 @@
+@@ -3161,18 +5001,42 @@
  	c->isurgent = 1;
  	printstatus();
  
@@ -3177,7 +3364,7 @@
  	focusclient(focustop(selmon), 1);
  	arrange(selmon);
  	printstatus();
-@@ -3218,21 +4899,34 @@
+@@ -3218,21 +5082,34 @@
  		Client **pc, LayerSurface **pl, double *nx, double *ny)
  {
  	struct wlr_scene_node *node;
@@ -3217,7 +3404,7 @@
  }
  
  void
-@@ -3268,6 +4962,13 @@
+@@ -3268,6 +5145,13 @@
  	arrange(selmon);
  }
  
@@ -3231,7 +3418,7 @@
  #ifdef XWAYLAND
  void
  activatex11(struct wl_listener *listener, void *data)
-@@ -3302,7 +5003,7 @@
+@@ -3302,7 +5186,7 @@
  	if ((c->isfloating && c != grabc) || !c->mon->lt[c->mon->sellt]->arrange) {
  		resize(c, (struct wlr_box){.x = event->x - c->bw,
  				.y = event->y - c->bw, .width = event->width + c->bw * 2,
@@ -3240,7 +3427,7 @@
  	} else {
  		arrange(c->mon);
  	}
-@@ -3319,6 +5020,8 @@
+@@ -3319,6 +5203,8 @@
  	c->surface.xwayland = xsurface;
  	c->type = X11;
  	c->bw = client_is_unmanaged(c) ? 0 : borderpx;
@@ -3249,8 +3436,9 @@
  
  	/* Listen to the various events it can emit */
  	LISTEN(&xsurface->events.associate, &c->associate, associatex11);
---- a/Makefile	2026-11-30 14:59:56.812061655 +0300
-+++ b/Makefile	2026-11-30 15:00:28.030980410 +0300
+diff -ruN a/Makefile b/Makefile
+--- a/Makefile	2026-09-20 12:59:13.000000000 +0300
++++ b/Makefile	2026-12-01 01:22:47.164752450 +0300
 @@ -5,23 +5,24 @@
  
  # flags for compiling
@@ -3307,8 +3495,9 @@
  		dwl-$(VERSION)
  	tar -caf dwl-$(VERSION).tar.gz dwl-$(VERSION)
  	rm -rf dwl-$(VERSION)
+diff -ruN a/protocols/dwl-ipc-unstable-v2.xml b/protocols/dwl-ipc-unstable-v2.xml
 --- a/protocols/dwl-ipc-unstable-v2.xml	1970-01-01 02:00:00.000000000 +0200
-+++ b/protocols/dwl-ipc-unstable-v2.xml	1970-01-01 02:00:00.000000000 +0200
++++ b/protocols/dwl-ipc-unstable-v2.xml	2026-12-01 01:22:47.165221723 +0300
 @@ -0,0 +1,191 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!--
@@ -3501,8 +3690,9 @@
 +    </event>
 +  </interface>
 +</protocol>
+diff -ruN a/simple_scratchpad.h b/simple_scratchpad.h
 --- a/simple_scratchpad.h	1970-01-01 02:00:00.000000000 +0200
-+++ b/simple_scratchpad.h	1970-01-01 02:00:00.000000000 +0200
++++ b/simple_scratchpad.h	2026-12-01 01:22:47.165690734 +0300
 @@ -0,0 +1,92 @@
 +/* ************************************************************************** */
 +/*                                                 @@@            @@@@@@@@    */

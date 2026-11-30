@@ -4,7 +4,7 @@ A customized, Sway-compatible build of **[dwl 0.9](https://codeberg.org/dwl/dwl)
 
 ## Features
 
-- **Sway-style binary split tiling (`swaysplit`)** with `Super+b` (horizontal split), `Super+v` (vertical split), and `Super+e` (toggle split), plus `Super+h/j/k/l` (or Arrow keys) directional focus (`focusdir`) and window movement (`movedir`)
+- **Sway-style container split tiling (`swaysplit`)** with `Super+b` (horizontal split), `Super+v` (vertical split), and `Super+e` (toggle split), plus `Super+h/j/k/l` (or Arrow keys) directional focus (`focusdir`) and window movement (`movedir`)
 - **Sway-style window titlebars** rendered with PangoCairo (black background, `#FF14FF` focused, `#00F000` unfocused, `#DB3279` urgent)
 - **Vanity gaps** (`gappih/gappiv = 10`, `gappoh/gappov = 5`) & 3px borders
 - **Configurable window opacity & optional blur** (`0.7` default opacity, per-element & per-app opacity controls, plus optional `scenefx-0.5` background blur and rounded corners)
@@ -98,6 +98,7 @@ Edit [`config.h`](config.h) and rebuild (`./install.sh --no-configs` or `make &&
 | `Super + h/j/k/l` or Arrows | Focus window in direction |
 | `Super + Shift + h/j/k/l` or Arrows | Move window in direction |
 | `Super + b` / `Super + v` / `Super + e` | Split horizontal / vertical / toggle split |
+| `Super + i` / `Super + ş` | Increase / decrease master count (`incnmaster`) |
 | `Super + s` / `Super + w` / `Super + m` | Monocle layout |
 | `Super + t` / `Super + Shift + t` | `swaysplit` / floating layout |
 | `Super + Shift + Space` | Toggle floating |

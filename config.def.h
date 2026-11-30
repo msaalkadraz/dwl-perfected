@@ -252,7 +252,7 @@ static const Key keys[] = {
 	{ MODKEY,                                 XKB_KEY_v,                 splitv,           {0} },
 	{ MODKEY,                                 XKB_KEY_e,                 togglesplit,      {0} },
 	{ MODKEY,                                 XKB_KEY_i,                 incnmaster,       {.i = +1} },
-	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_i,                 incnmaster,       {.i = -1} },
+	{ MODKEY,                                 XKB_KEY_scedilla,          incnmaster,       {.i = -1} },
 	{ MODKEY,                                 XKB_KEY_t,                 setlayout,        {.v = &layouts[0]} },
 	{ MODKEY|WLR_MODIFIER_SHIFT,              XKB_KEY_t,                 setlayout,        {.v = &layouts[1]} },
 	{ MODKEY,                                 XKB_KEY_s,                 setlayout,        {.v = &layouts[2]} },
