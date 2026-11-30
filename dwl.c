@@ -321,6 +321,7 @@ static void client_apply_fx(Client *c);
 static float client_target_opacity(Client *c);
 static void client_update_titlebar(Client *c);
 static void layer_apply_fx(LayerSurface *l);
+static void mon_apply_fx(Monitor *m);
 static void toggleopacity(const Arg *arg);
 static void cleanup(void);
 static void cleanupmon(struct wl_listener *listener, void *data);
@@ -609,6 +610,22 @@ clampf_unit(float v)
 }
 
 static void
+buffer_apply_opacity(struct wlr_scene_buffer *buffer, float base_opacity)
+{
+	float opacity = clampf_unit(base_opacity);
+	struct wlr_scene_surface *scene_surface;
+	const struct wlr_alpha_modifier_surface_v1_state *alpha_state;
+
+	/* Re-apply our target opacity on top of any client wp_alpha_modifier_v1 multiplier */
+	if ((scene_surface = wlr_scene_surface_try_from_buffer(buffer))) {
+		alpha_state = wlr_alpha_modifier_v1_get_surface_state(scene_surface->surface);
+		if (alpha_state)
+			opacity = clampf_unit(opacity * (float)alpha_state->multiplier);
+	}
+	wlr_scene_buffer_set_opacity(buffer, opacity);
+}
+
+static void
 scene_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 {
 	Client *c = data;
@@ -617,7 +634,7 @@ scene_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void
 	struct fx_corner_radii radii;
 #endif
 
-	wlr_scene_buffer_set_opacity(buffer, c->opacity);
+	buffer_apply_opacity(buffer, c->opacity);
 #ifdef SCENEFX
 	if (corner_radius > 0) {
 		r = c->isfullscreen ? 0 : corner_radius;
@@ -685,7 +702,7 @@ client_apply_fx(Client *c)
 
 #ifdef SCENEFX
 	r = c->isfullscreen ? 0 : corner_radius;
-	if (r > 0 && c->border[0]) {
+	if (corner_radius > 0 && c->border[0]) {
 		wlr_scene_rect_set_corner_radii(c->border[0], corner_radii_top(r));
 		wlr_scene_rect_set_corner_radii(c->border[1], corner_radii_bottom(r));
 		wlr_scene_rect_set_corner_radii(c->border[2], corner_radii_none());
@@ -715,7 +732,7 @@ static void
 layer_buffer_apply_fx_iter(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 {
 #if OPACITY_ON_LAYERS
-	wlr_scene_buffer_set_opacity(buffer, clampf_unit(layer_opacity));
+	buffer_apply_opacity(buffer, layer_opacity);
 #endif
 #if defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS
 	if (corner_radius > 0)
@@ -754,6 +771,39 @@ layer_apply_fx(LayerSurface *l)
 			wlr_scene_blur_set_strength(l->blur, clampf_unit(blur_strength));
 			wlr_scene_blur_set_alpha(l->blur, clampf_unit(blur_alpha));
 		}
+	}
+#endif
+}
+
+static void
+mon_apply_fx(Monitor *m)
+{
+	Client *c;
+#if OPACITY_ON_UNMANAGED
+	struct wlr_scene_node *node;
+#endif
+#if OPACITY_ON_LAYERS || (defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS)
+	LayerSurface *l;
+	size_t i;
+#endif
+
+	/* wlr_scene_surface resets buffer opacity to 1.0 (or alpha_modifier) on every
+	 * surface commit; enforce compositor opacity/blur right before output commit. */
+	wl_list_for_each(c, &clients, link) {
+		if (c->scene && c->scene->node.enabled)
+			client_apply_fx(c);
+	}
+#if OPACITY_ON_UNMANAGED
+	wl_list_for_each(node, &layers[LyrUnmanaged]->children, link) {
+		c = node->data;
+		if (c && node->enabled)
+			client_apply_fx(c);
+	}
+#endif
+#if OPACITY_ON_LAYERS || (defined(SCENEFX) && BLUR_ENABLE && BLUR_ON_LAYERS)
+	for (i = 0; i < LENGTH(m->layers); i++) {
+		wl_list_for_each(l, &m->layers[i], link)
+			layer_apply_fx(l);
 	}
 #endif
 }
@@ -2631,7 +2681,7 @@ mapnotify(struct wl_listener *listener, void *data)
 	} else {
 		applyrules(c);
 	}
-	client_set_border_color(c, c->isurgent ? urgentcolor : bordercolor);
+	client_set_border_color(c, c->isurgent ? urgentcolor : (c->isfocused ? focuscolor : bordercolor));
 	client_apply_fx(c);
 	printstatus();
 
@@ -3552,6 +3602,7 @@ rendermon(struct wl_listener *listener, void *data)
 		return;
 	}
 
+	mon_apply_fx(m);
 	wlr_scene_output_commit(m->scene_output, NULL);
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(m->scene_output, &now);
